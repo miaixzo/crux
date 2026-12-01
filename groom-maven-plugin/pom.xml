@@ -24,7 +24,7 @@
 
     <groupId>org.miaixz.maven</groupId>
     <artifactId>groom-maven-plugin</artifactId>
-    <version>2.2.1</version>
+    <version>2.2.2</version>
     <packaging>maven-plugin</packaging>
 
     <name>groom-maven-plugin</name>
@@ -80,7 +80,7 @@
         <maven.compiler.source>21</maven.compiler.source>
         <maven.compiler.target>21</maven.compiler.target>
         <maven.api.version>3.9.11</maven.api.version>
-        <maven.central.version>0.10.0</maven.central.version>
+        <maven.central.version>0.12.0</maven.central.version>
         <maven.compiler.version>3.15.0</maven.compiler.version>
         <maven.deploy.version>3.1.4</maven.deploy.version>
         <maven.gpg.version>3.2.8</maven.gpg.version>
@@ -89,6 +89,7 @@
         <maven.javadoc.version>3.12.0</maven.javadoc.version>
         <maven.plugin.version>3.15.1</maven.plugin.version>
         <maven.resources.version>3.3.1</maven.resources.version>
+        <maven.shade.version>3.6.2</maven.shade.version>
         <maven.sisu.version>1.0.0</maven.sisu.version>
         <maven.source.version>3.3.1</maven.source.version>
         <plexus.interpolation.version>1.28</plexus.interpolation.version>
@@ -140,6 +141,12 @@
             <scope>provided</scope>
         </dependency>
         <dependency>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-shade-plugin</artifactId>
+            <version>${maven.shade.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
             <groupId>org.codehaus.plexus</groupId>
             <artifactId>plexus-interpolation</artifactId>
             <version>${plexus.interpolation.version}</version>
@@ -153,6 +160,7 @@
             <groupId>org.codehaus.plexus</groupId>
             <artifactId>plexus-xml</artifactId>
             <version>${plexus.xml.version}</version>
+            <scope>provided</scope>
         </dependency>
     </dependencies>
 

@@ -1,0 +1,76 @@
+name: Build Project
+description: 'Builds all Crux plugin modules'
+
+inputs:
+  release:
+    description: 'Validate the release version before building.'
+    default: 'false'
+
+outputs:
+  version:
+    description: 'Validated release version.'
+    value: ${{ steps.version.outputs.version }}
+  is-prerelease:
+    description: 'Whether the version is a pre-release.'
+    value: ${{ steps.version.outputs.is-prerelease }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare Maven Reactor
+      id: reactor
+      shell: sh
+      run: |
+        set -eu
+        reactor="$(sh .github/scripts/reactor.sh)"
+        printf 'pom=%s\n' "$reactor" >> "$GITHUB_OUTPUT"
+
+    - name: Resolve Release Version
+      id: version
+      if: ${{ inputs.release == 'true' }}
+      shell: bash
+      env:
+        REACTOR_POM: ${{ steps.reactor.outputs.pom }}
+      run: |
+        set -euo pipefail
+        if [ "$GITHUB_REF_TYPE" != tag ]; then
+          echo '::error::Release builds require a Git tag.'
+          exit 1
+        fi
+
+        release_version="${GITHUB_REF_NAME#v}"
+        reactor_dir="${REACTOR_POM%/*}"
+        plugin_version_file="$reactor_dir/plugin-version"
+        versions="$reactor_dir/versions"
+        release_pattern='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$'
+        : > "$versions"
+
+        while IFS= read -r module; do
+          mvn -N -B -ntp -f "$reactor_dir/$module/pom.xml" \
+            org.apache.maven.plugins:maven-help-plugin:3.5.2:evaluate \
+            -Dexpression=project.version "-Doutput=$plugin_version_file"
+          plugin_version="$(cat "$plugin_version_file")"
+          version_upper="$(printf '%s' "$plugin_version" | tr '[:lower:]' '[:upper:]')"
+          if ! [[ "$plugin_version" =~ $release_pattern ]] || [[ "$version_upper" == *-SNAPSHOT ]]; then
+            echo "::error file=$module/pom.xml::Expected a release version, got $plugin_version"
+            exit 1
+          fi
+          printf '%s\n' "$plugin_version" >> "$versions"
+        done < "$reactor_dir/modules"
+
+        if ! [[ "$release_version" =~ $release_pattern ]] || ! grep -Fxq -- "$release_version" "$versions"; then
+          echo "::error::Release version $release_version does not match any plugin POM"
+          exit 1
+        fi
+
+        prerelease=false
+        if [[ "$release_version" == *-* ]]; then
+          prerelease=true
+        fi
+        printf 'version=%s\nis-prerelease=%s\n' "$release_version" "$prerelease" >> "$GITHUB_OUTPUT"
+
+    - name: Build Modules
+      shell: sh
+      env:
+        REACTOR_POM: ${{ steps.reactor.outputs.pom }}
+      run: mvn -B -ntp -f "$REACTOR_POM" -Dgpg.skip=true verify

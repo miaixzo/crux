@@ -1,0 +1,31 @@
+name: Maven Central
+description: 'Publishes the Crux plugin modules in one Maven Central deployment'
+
+inputs:
+  version:
+    description: 'Release version used to identify the deployment.'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Verify Maven Central Credentials
+      shell: bash
+      run: |
+        set -euo pipefail
+        : "${MAVEN_CENTRAL_TOKEN_USERNAME:?Missing MAVEN_CENTRAL_TOKEN_USERNAME secret}"
+        : "${MAVEN_CENTRAL_TOKEN_PASSWORD:?Missing MAVEN_CENTRAL_TOKEN_PASSWORD secret}"
+        if ! gpg --batch --list-secret-keys --with-colons | grep '^sec:' >/dev/null; then
+          echo '::error::No signing key imported. Configure MAVEN_GPG_PRIVATE_KEY.'
+          exit 1
+        fi
+
+    - name: Sign and Publish Central Bundle
+      shell: sh
+      env:
+        RELEASE_VERSION: ${{ inputs.version }}
+      run: |
+        set -eu
+        reactor="$(sh .github/scripts/reactor.sh)"
+        mvn -B -ntp -f "$reactor" "-DdeploymentName=crux-$RELEASE_VERSION" \
+          -DignorePublishedComponents=true -DwaitUntil=published deploy

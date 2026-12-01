@@ -1,0 +1,34 @@
+name: Create GitHub Release
+description: 'Creates a GitHub Release for an existing Crux tag'
+
+inputs:
+  tag:
+    description: 'Git tag to release.'
+    required: true
+  version:
+    description: 'Release version.'
+    required: true
+  prerelease:
+    description: 'Mark the GitHub Release as a pre-release.'
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Create GitHub Release
+      shell: sh
+      env:
+        RELEASE_TAG: ${{ inputs.tag }}
+        RELEASE_VERSION: ${{ inputs.version }}
+        PRERELEASE: ${{ inputs.prerelease }}
+      run: |
+        set -eu
+        if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          exit 0
+        fi
+
+        set -- --repo "$GITHUB_REPOSITORY" --verify-tag --title "Crux $RELEASE_VERSION" --generate-notes
+        if [ "$PRERELEASE" = true ]; then
+          set -- "$@" --prerelease
+        fi
+        gh release create "$RELEASE_TAG" "$@"

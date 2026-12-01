@@ -1,0 +1,111 @@
+name: Maven Central
+
+on:
+  push:
+    tags:
+      - '*.*.*'
+
+env:
+  JAVA_VERSION: '25'
+  MAVEN_VERSION: '3.9.16'
+  MAVEN_SHA512: '831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Release Modules
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      is-prerelease: ${{ steps.build.outputs.is-prerelease }}
+    steps:
+      - name: Check Out Code
+        uses: actions/checkout@v5
+
+      - name: Set Up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+          cache-dependency-path: '**/pom.xml'
+
+      - name: Build Project
+        id: build
+        uses: ./.github/actions/build-project
+        with:
+          release: 'true'
+
+  publish:
+    name: Publish One Bundle to Maven Central
+    needs: build
+    if: ${{ github.repository == 'miaixzo/crux' && github.event_name == 'push' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: maven-central-${{ needs.build.outputs.version }}
+      cancel-in-progress: false
+    environment:
+      name: release
+      url: https://central.sonatype.com/publishing/deployments
+    steps:
+      - name: Check Out Code
+        uses: actions/checkout@v5
+
+      - name: Set Up Java and Release Signing
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+          cache-dependency-path: '**/pom.xml'
+          server-id: central
+          server-username: MAVEN_CENTRAL_TOKEN_USERNAME
+          server-password: MAVEN_CENTRAL_TOKEN_PASSWORD
+          gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
+
+      - name: Set Up Maven
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/apache-maven-$MAVEN_VERSION-bin.tar.gz"
+          maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$MAVEN_VERSION/apache-maven-$MAVEN_VERSION-bin.tar.gz"
+          curl --fail --silent --show-error --location "$maven_url" --output "$archive"
+          printf '%s  %s\n' "$MAVEN_SHA512" "$archive" | sha512sum --check --strict
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/apache-maven-$MAVEN_VERSION/bin" >> "$GITHUB_PATH"
+
+      - name: Publish Project
+        uses: ./.github/actions/maven-central
+        with:
+          version: ${{ needs.build.outputs.version }}
+        env:
+          MAVEN_CENTRAL_TOKEN_USERNAME: ${{ secrets.MAVEN_CENTRAL_TOKEN_USERNAME }}
+          MAVEN_CENTRAL_TOKEN_PASSWORD: ${{ secrets.MAVEN_CENTRAL_TOKEN_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+
+  github-release:
+    name: Create GitHub Release
+    needs: [build, publish]
+    if: ${{ github.ref_type == 'tag' && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check Out Code
+        uses: actions/checkout@v5
+
+      - name: Create Release
+        uses: ./.github/actions/create-release
+        with:
+          tag: ${{ github.ref_name }}
+          version: ${{ needs.build.outputs.version }}
+          prerelease: ${{ needs.build.outputs.is-prerelease }}
+        env:
+          GH_TOKEN: ${{ github.token }}

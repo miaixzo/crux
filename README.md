@@ -32,6 +32,8 @@ By default, the plugin writes `.groomed-pom.xml` under the project base director
 | `groom:clean` | Deletes the generated groomed POM. Bound to Maven's `clean` phase. |
 | `groom:native-image` | Consolidates multi-module GraalVM native-image metadata and rewrites main and sources jar metadata. Supports legacy GraalVM 21 `*-config.json` files and GraalVM 25 `reachability-metadata.json` files. |
 
+When loaded as a Maven core extension, Groom automatically merges `META-INF/services/*` in existing Maven Shade executions. It merges the descriptors selected by Shade, keeps provider order and applies Shade relocations to service and provider names. Explicit resource transformers keep precedence. No additional configuration is required.
+
 ### Direct Usage
 
 Generate a normalized POM:

@@ -32,6 +32,8 @@ Crux 是 Miaixz 项目使用的 Maven 插件合集，用于沉淀可复用的构
 | `groom:clean` | 删除生成的发布 POM，绑定 Maven `clean` 阶段。 |
 | `groom:native-image` | 合并多模块 GraalVM native-image 元数据，并重写主包和源码包中的 native-image 配置；支持 GraalVM 21 旧式 `*-config.json` 文件和 GraalVM 25 `reachability-metadata.json` 文件。 |
 
+以 Maven Core Extension 加载时，Groom 会在已有的 Maven Shade 执行中自动合并 `META-INF/services/*`。合并范围由 Shade 的打包规则决定，保留提供者顺序，并按 Shade 的重定位规则改写接口名和提供者类名。显式配置的资源转换器优先，无需额外配置。
+
 ### 直接执行
 
 生成规范化 POM：
