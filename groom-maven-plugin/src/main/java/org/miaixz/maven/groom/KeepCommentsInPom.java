@@ -1,9 +1,5 @@
 package org.miaixz.maven.groom;
 
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.parsers.ParserConfigurationException;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -13,6 +9,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
+
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
 
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.logging.Log;
@@ -26,17 +26,12 @@ import org.w3c.dom.ls.LSSerializer;
 import org.xml.sax.SAXException;
 
 /**
- * Helper class to keep the comments how they have been in the original pom.xml While reading with
- * {@link org.apache.maven.model.io.xpp3.MavenXpp3Writer} the comments are not placed into the
- * {@link org.apache.maven.model.Model} and so {@link org.apache.maven.model.io.xpp3.MavenXpp3Writer} is not able to
- * re-write those comments.
+ * Captures comments from the original POM and restores them after Maven serializes the publication model.
  * <p>
- * Workaround (maybe until core is fixed) is to remember all the comments and restore them after MavenXpp3Writer has
- * created the new flattened pom.xml.
- * <p>
- * Current restriction on non-unique child nodes is that this class finds the node back due to the position in the file,
- * that may lead to mis-re-added comments e.g. on multiple added dependencies (but for e.g. resolveCiFriendliesOnly the
- * nodes keep stable)
+ * Repeated elements are matched by position. Changing their order may change which element receives a comment.
+ * </p>
+ *
+ * @author Kimi Liu
  */
 class KeepCommentsInPom {
 
@@ -190,10 +185,9 @@ class KeepCommentsInPom {
                             tempRefChild.getParentNode().insertBefore(tempNewComment, tempRefChild);
                             // copy the whitespaces between comment and refNode
                             if (tempWhitespaceTextBeforeRefNode != null) {
-                                tempRefChild
-                                        .getParentNode()
-                                        .insertBefore(
-                                                tempPom.createTextNode(tempWhitespaceTextBeforeRefNode), tempRefChild);
+                                tempRefChild.getParentNode().insertBefore(
+                                        tempPom.createTextNode(tempWhitespaceTextBeforeRefNode),
+                                        tempRefChild);
                             }
 
                             tempRefChild = tempNewComment;
@@ -209,13 +203,8 @@ class KeepCommentsInPom {
                 }
             });
             return writeDocumentToString(tempPom);
-        } catch (ParserConfigurationException
-                 | SAXException
-                 | IOException
-                 | ClassNotFoundException
-                 | InstantiationException
-                 | IllegalAccessException
-                 | ClassCastException e) {
+        } catch (ParserConfigurationException | SAXException | IOException | ClassNotFoundException
+                | InstantiationException | IllegalAccessException | ClassCastException e) {
             throw new MojoExecutionException("Cannot add  comments", e);
         }
     }

@@ -43,10 +43,9 @@ import org.eclipse.aether.resolution.VersionRangeResolutionException;
 import org.eclipse.aether.resolution.VersionRangeResult;
 
 /**
- * This is a custom implementation of {@link ModelResolver} to emulate the maven POM resolution in order to build the
- * flattened POM.
+ * Resolves parent models and imported POMs for publication using the Maven reactor and configured repositories.
  *
- * @author Robert Scholte
+ * @author Kimi Liu
  * @see org.miaixz.maven.groom.GroomMojo
  */
 public class GroomModelResolver implements ModelResolver {
@@ -91,13 +90,8 @@ public class GroomModelResolver implements ModelResolver {
      * @param repositories     the remote repositories available for resolution.
      * @param reactorModels    the Maven projects already present in the current reactor.
      */
-    public GroomModelResolver(
-            RepositorySystemSession session,
-            RepositorySystem repositorySystem,
-            RequestTrace trace,
-            String context,
-            List<RemoteRepository> repositories,
-            List<MavenProject> reactorModels) {
+    public GroomModelResolver(RepositorySystemSession session, RepositorySystem repositorySystem, RequestTrace trace,
+            String context, List<RemoteRepository> repositories, List<MavenProject> reactorModels) {
         this.session = session;
         this.repositorySystem = repositorySystem;
         this.trace = trace;
@@ -174,7 +168,6 @@ public class GroomModelResolver implements ModelResolver {
      * @param parent the parent coordinates to resolve, must not be {@code null}
      * @return The source of the requested POM, never {@code null}
      * @throws UnresolvableModelException if the parent POM cannot be resolved.
-     * @since Apache-Maven-3.2.2 (MNG-5639)
      */
     public ModelSource resolveModel(Parent parent) throws UnresolvableModelException {
         parent.setVersion(resolveVersion(parent.getGroupId(), parent.getArtifactId(), parent.getVersion()));
@@ -214,18 +207,16 @@ public class GroomModelResolver implements ModelResolver {
             VersionRangeResult versionRangeResult = repositorySystem.resolveVersionRange(session, versionRangeRequest);
 
             if (versionRangeResult.getHighestVersion() == null) {
-                throw new UnresolvableModelException(
-                        "No versions matched the requested range '" + version + "'", groupId, artifactId, version);
+                throw new UnresolvableModelException("No versions matched the requested range '" + version + "'",
+                        groupId, artifactId, version);
             }
 
             if (versionRangeResult.getVersionConstraint() != null
                     && versionRangeResult.getVersionConstraint().getRange() != null
                     && versionRangeResult.getVersionConstraint().getRange().getUpperBound() == null) {
                 throw new UnresolvableModelException(
-                        "The requested version range '" + version + "' does not specify an upper bound",
-                        groupId,
-                        artifactId,
-                        version);
+                        "The requested version range '" + version + "' does not specify an upper bound", groupId,
+                        artifactId, version);
             }
 
             return versionRangeResult.getHighestVersion().toString();
@@ -238,8 +229,7 @@ public class GroomModelResolver implements ModelResolver {
      * Ignores repository additions because artifact resolution has already been prepared by Maven core.
      *
      * @param repository The repository to add to the internal search chain, must not be {@code null}.
-     * @param replace    {true} when repository with same id should be replaced, otherwise {@code false}.
-     * @since Apache-Maven-3.2.3 (MNG-5663)
+     * @param replace    {@code true} when repository with same id should be replaced, otherwise {@code false}.
      */
     public void addRepository(Repository repository, boolean replace) {
         // ignoring... artifact resolution via repository should already have happened before by maven core.

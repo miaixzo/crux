@@ -24,15 +24,28 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
-import java.util.jar.*;
+import java.util.TreeMap;
+import java.util.jar.Attributes;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 import java.util.stream.Stream;
 
 /**
- * Rewrites jar artifacts with consolidated native-image metadata.
+ * Replaces project-owned Native Image metadata while preserving third-party registrations. The rewritten archives use a
+ * reproducible timestamp. Sources archives also include the local Java sources and exclude module descriptors
+ * contributed by dependencies.
+ *
+ * @author Kimi Liu
  */
 final class NativeImageJarRewriter {
 
@@ -72,38 +85,28 @@ final class NativeImageJarRewriter {
     private final String vendor;
 
     /**
+     * UTC wall time stored in every ZIP entry, independent of the build host's time zone.
+     */
+    private final LocalDateTime timestamp;
+
+    /**
      * Constructs a new jar rewriter.
      *
-     * @param groupId    the project group identifier
-     * @param artifactId the project artifact identifier
-     * @param version    the project version
-     * @param vendor     the project vendor
+     * @param groupId         the project group identifier
+     * @param artifactId      the project artifact identifier
+     * @param version         the project version
+     * @param vendor          the project vendor
+     * @param outputTimestamp Maven archive timestamp, or {@code null} for a fixed ZIP epoch
      */
-    NativeImageJarRewriter(String groupId, String artifactId, String version, String vendor) {
+    NativeImageJarRewriter(String groupId, String artifactId, String version, String vendor, String outputTimestamp) {
         this.groupId = groupId;
         this.artifactId = artifactId;
         this.version = version;
         this.vendor = vendor;
-    }
-
-    /**
-     * Rewrites a jar file by removing old metadata and adding consolidated native-image metadata.
-     *
-     * @param jarFile              the jar file to rewrite
-     * @param nativeImageDirectory the consolidated native-image metadata directory
-     * @throws IOException when the jar cannot be rewritten
-     */
-    void rewrite(Path jarFile, Path nativeImageDirectory) throws IOException {
-        if (!Files.exists(jarFile)) {
-            return;
-        }
-        Path temporaryJar = Files.createTempFile(jarFile.getParent(), jarFile.getFileName().toString(), ".tmp");
-        try {
-            rewriteToTemporaryJar(jarFile, nativeImageDirectory, temporaryJar);
-            Files.move(temporaryJar, jarFile, StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(temporaryJar);
-        }
+        Instant instant = outputTimestamp == null || outputTimestamp.isBlank() ? Instant.parse("1980-01-02T00:00:00Z")
+                : outputTimestamp.matches("[0-9]+") ? Instant.ofEpochSecond(Long.parseLong(outputTimestamp))
+                        : Instant.parse(outputTimestamp);
+        timestamp = LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
     }
 
     /**
@@ -111,18 +114,46 @@ final class NativeImageJarRewriter {
      *
      * @param jarFile              the original jar file
      * @param nativeImageDirectory the consolidated native-image metadata directory
+     * @param sources              local source root, or {@code null} for the main artifact
      * @param temporaryJar         the temporary jar file
      * @throws IOException when reading or writing fails
      */
-    private void rewriteToTemporaryJar(Path jarFile, Path nativeImageDirectory, Path temporaryJar) throws IOException {
+    void rewrite(Path jarFile, Path nativeImageDirectory, Path temporaryJar, Path sources) throws IOException {
         try (JarFile sourceJar = new JarFile(jarFile.toFile());
-             OutputStream outputStream = Files.newOutputStream(temporaryJar);
-             JarOutputStream targetJar = new JarOutputStream(outputStream, manifest(sourceJar))) {
+                OutputStream outputStream = Files.newOutputStream(temporaryJar);
+                JarOutputStream targetJar = new JarOutputStream(outputStream)) {
             Set<String> writtenEntries = new HashSet<>();
+            targetJar.putNextEntry(archiveEntry(MANIFEST_ENTRY));
+            manifest(sourceJar).write(targetJar);
+            targetJar.closeEntry();
             writtenEntries.add(MANIFEST_ENTRY);
-            copyOriginalEntries(sourceJar, targetJar, writtenEntries);
+            Map<String, Path> local = new TreeMap<>();
+            if (sources != null && Files.isDirectory(sources)) {
+                try (Stream<Path> files = Files.walk(sources)) {
+                    files.filter(Files::isRegularFile).filter(path -> path.toString().endsWith(".java"))
+                            .forEach(path -> local.put(sources.relativize(path).toString().replace('\\', '/'), path));
+                }
+            }
+            copyOriginalEntries(sourceJar, targetJar, writtenEntries, local, sources != null);
+            for (var source : local.entrySet()) {
+                targetJar.putNextEntry(archiveEntry(source.getKey()));
+                Files.copy(source.getValue(), targetJar);
+                targetJar.closeEntry();
+            }
             copyNativeImageEntries(nativeImageDirectory, targetJar, writtenEntries);
         }
+    }
+
+    /**
+     * Creates a fresh entry without carrying over stale compressed sizes or extended time fields.
+     *
+     * @param name archive-relative path
+     * @return a deterministic entry
+     */
+    private JarEntry archiveEntry(String name) {
+        JarEntry entry = new JarEntry(name);
+        entry.setTimeLocal(timestamp);
+        return entry;
     }
 
     /**
@@ -155,10 +186,16 @@ final class NativeImageJarRewriter {
      * @param sourceJar      the original jar
      * @param targetJar      the rewritten jar
      * @param writtenEntries entry names already written to the target jar
-     * @throws IOException when reading or writing fails
+     * @param local          source files contributed by the project itself
+     * @param sourceArchive  whether dependency module descriptors must be removed
+     * @throws IOException when reading or writing fails or a dependency shadows a local source
      */
-    private void copyOriginalEntries(JarFile sourceJar, JarOutputStream targetJar, Set<String> writtenEntries)
-            throws IOException {
+    private void copyOriginalEntries(
+            JarFile sourceJar,
+            JarOutputStream targetJar,
+            Set<String> writtenEntries,
+            Map<String, Path> local,
+            boolean sourceArchive) throws IOException {
         Enumeration<JarEntry> entries = sourceJar.entries();
         while (entries.hasMoreElements()) {
             JarEntry entry = entries.nextElement();
@@ -166,8 +203,24 @@ final class NativeImageJarRewriter {
             if (shouldSkipOriginalEntry(name) || writtenEntries.contains(name)) {
                 continue;
             }
-            JarEntry copiedEntry = new JarEntry(entry);
-            targetJar.putNextEntry(copiedEntry);
+            if (sourceArchive && (name.equals("module-info.java") || name.endsWith("/module-info.java"))) {
+                continue;
+            }
+            if (local.containsKey(name)) {
+                try (InputStream input = sourceJar.getInputStream(entry)) {
+                    if (!Arrays.equals(input.readAllBytes(), Files.readAllBytes(local.get(name)))) {
+                        throw new IOException("Conflicting project source " + name);
+                    }
+                }
+                continue;
+            }
+            JarEntry copy = archiveEntry(name);
+            if (entry.getMethod() == JarEntry.STORED) {
+                copy.setMethod(JarEntry.STORED);
+                copy.setSize(entry.getSize());
+                copy.setCrc(entry.getCrc());
+            }
+            targetJar.putNextEntry(copy);
             if (!entry.isDirectory()) {
                 try (InputStream inputStream = sourceJar.getInputStream(entry)) {
                     inputStream.transferTo(targetJar);
@@ -185,8 +238,7 @@ final class NativeImageJarRewriter {
      * @return {@code true} when the entry should not be copied
      */
     private boolean shouldSkipOriginalEntry(String entryName) {
-        return MANIFEST_ENTRY.equalsIgnoreCase(entryName)
-                || entryName.startsWith(MAVEN_METADATA_PREFIX)
+        return MANIFEST_ENTRY.equalsIgnoreCase(entryName) || entryName.startsWith(MAVEN_METADATA_PREFIX)
                 || shouldSkipOriginalNativeImageEntry(entryName);
     }
 
@@ -208,27 +260,28 @@ final class NativeImageJarRewriter {
     }
 
     /**
-     * Copies consolidated native-image metadata into the rewritten jar.
+     * Copies the staged group directory into the rewritten jar without touching third-party entries.
      *
      * @param nativeImageDirectory the native-image metadata directory
      * @param targetJar            the rewritten jar
      * @param writtenEntries       entry names already written to the target jar
      * @throws IOException when reading or writing fails
      */
-    private void copyNativeImageEntries(Path nativeImageDirectory, JarOutputStream targetJar, Set<String> writtenEntries)
-            throws IOException {
+    private void copyNativeImageEntries(
+            Path nativeImageDirectory,
+            JarOutputStream targetJar,
+            Set<String> writtenEntries) throws IOException {
         if (!Files.exists(nativeImageDirectory)) {
             return;
         }
         try (Stream<Path> paths = Files.walk(nativeImageDirectory)) {
             for (Path path : paths.filter(Files::isRegularFile).sorted().toList()) {
-                String entryName = NATIVE_IMAGE_PREFIX + nativeImageDirectory.relativize(path).toString()
-                        .replace('\\', '/');
+                String entryName = NATIVE_IMAGE_PREFIX + groupId + "/"
+                        + nativeImageDirectory.relativize(path).toString().replace('\\', '/');
                 if (writtenEntries.contains(entryName)) {
                     continue;
                 }
-                JarEntry entry = new JarEntry(entryName);
-                targetJar.putNextEntry(entry);
+                targetJar.putNextEntry(archiveEntry(entryName));
                 Files.copy(path, targetJar);
                 targetJar.closeEntry();
                 writtenEntries.add(entryName);

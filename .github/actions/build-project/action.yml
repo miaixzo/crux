@@ -2,11 +2,17 @@ name: Build Project
 description: 'Builds all Crux plugin modules'
 
 inputs:
+  setup-only:
+    description: Install the pinned Maven distribution without building the reactor.
+    default: 'false'
   release:
-    description: 'Validate the release version before building.'
+    description: 'Validate and stage the tagged release after a clean build.'
     default: 'false'
 
 outputs:
+  checksum:
+    description: SHA-256 of the verified unsigned archive.
+    value: ${{ steps.version.outputs.checksum }}
   version:
     description: 'Validated release version.'
     value: ${{ steps.version.outputs.version }}
@@ -17,7 +23,23 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Set Up Maven
+      shell: bash
+      env:
+        MAVEN_VERSION: '3.9.16'
+        MAVEN_SHA512: '831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6'
+      run: |
+        set -euo pipefail
+        archive="$RUNNER_TEMP/apache-maven-$MAVEN_VERSION-bin.tar.gz"
+        maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$MAVEN_VERSION/apache-maven-$MAVEN_VERSION-bin.tar.gz"
+        curl --disable --connect-timeout 15 --max-time 180 --retry 3 --fail --silent --show-error --location "$maven_url" --output "$archive"
+        printf '%s  %s\n' "$MAVEN_SHA512" "$archive" | sha512sum --check --strict
+        tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP"
+        printf 'MAVEN_HOME=%s\n' "$RUNNER_TEMP/apache-maven-$MAVEN_VERSION" >> "$GITHUB_ENV"
+        printf '%s\n' "$RUNNER_TEMP/apache-maven-$MAVEN_VERSION/bin" >> "$GITHUB_PATH"
+
     - name: Prepare Maven Reactor
+      if: ${{ inputs.setup-only != 'true' }}
       id: reactor
       shell: sh
       run: |
@@ -25,52 +47,74 @@ runs:
         reactor="$(sh .github/scripts/reactor.sh)"
         printf 'pom=%s\n' "$reactor" >> "$GITHUB_OUTPUT"
 
-    - name: Resolve Release Version
-      id: version
-      if: ${{ inputs.release == 'true' }}
+    # Use the commit time for every archive, including Javadoc. The signing job
+    # probes these exact bytes in isolated consumer projects before signing.
+    - name: Build Modules
+      if: ${{ inputs.setup-only != 'true' }}
       shell: bash
       env:
         REACTOR_POM: ${{ steps.reactor.outputs.pom }}
       run: |
         set -euo pipefail
-        if [ "$GITHUB_REF_TYPE" != tag ]; then
-          echo '::error::Release builds require a Git tag.'
-          exit 1
-        fi
+        timestamp=$(git show -s --format=%ct HEAD)
+        [[ "$timestamp" =~ ^[0-9]+$ ]] || exit 1
+        mvn -B -ntp -f "$REACTOR_POM" "-Dproject.build.outputTimestamp=$timestamp" -Dgpg.skip=true clean verify
 
-        release_version="${GITHUB_REF_NAME#v}"
-        reactor_dir="${REACTOR_POM%/*}"
-        plugin_version_file="$reactor_dir/plugin-version"
-        versions="$reactor_dir/versions"
-        release_pattern='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$'
-        : > "$versions"
-
-        while IFS= read -r module; do
-          mvn -N -B -ntp -f "$reactor_dir/$module/pom.xml" \
-            org.apache.maven.plugins:maven-help-plugin:3.5.2:evaluate \
-            -Dexpression=project.version "-Doutput=$plugin_version_file"
-          plugin_version="$(cat "$plugin_version_file")"
-          version_upper="$(printf '%s' "$plugin_version" | tr '[:lower:]' '[:upper:]')"
-          if ! [[ "$plugin_version" =~ $release_pattern ]] || [[ "$version_upper" == *-SNAPSHOT ]]; then
-            echo "::error file=$module/pom.xml::Expected a release version, got $plugin_version"
-            exit 1
-          fi
-          printf '%s\n' "$plugin_version" >> "$versions"
-        done < "$reactor_dir/modules"
-
-        if ! [[ "$release_version" =~ $release_pattern ]] || ! grep -Fxq -- "$release_version" "$versions"; then
-          echo "::error::Release version $release_version does not match any plugin POM"
-          exit 1
-        fi
-
-        prerelease=false
-        if [[ "$release_version" == *-* ]]; then
-          prerelease=true
-        fi
-        printf 'version=%s\nis-prerelease=%s\n' "$release_version" "$prerelease" >> "$GITHUB_OUTPUT"
-
-    - name: Build Modules
-      shell: sh
+    - name: Stage Verified Release
+      id: version
+      if: ${{ inputs.setup-only != 'true' && inputs.release == 'true' }}
+      shell: bash
       env:
         REACTOR_POM: ${{ steps.reactor.outputs.pom }}
-      run: mvn -B -ntp -f "$REACTOR_POM" -Dgpg.skip=true verify
+      run: |
+        set -euo pipefail
+        export TZ=UTC LC_ALL=C
+        [[ "$GITHUB_REF_TYPE" == tag && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+        version=${GITHUB_REF_NAME#v}
+        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]] || exit 1
+        [[ "$(printf '%s' "$version" | tr '[:lower:]' '[:upper:]')" != *-SNAPSHOT ]] || exit 1
+        reactor=${REACTOR_POM%/*}
+        stage=$(mktemp -d)
+        # Resolve the verifier from compiled output independently of the JAR being verified.
+        verifier=org/miaixz/maven/groom/verify/ArtifactVerifier
+        paths=("$reactor"/*/target/classes/"$verifier.class")
+        [[ ${#paths[@]} -eq 1 && -f "${paths[0]}" ]] || exit 1
+        classes=${paths[0]%/"$verifier.class"}
+        timestamp=$(git show -s --date=format-local:%Y%m%d%H%M.%S --format=%cd HEAD)
+        # Compare packaged coordinates and POM bytes with the checkout. A tag
+        # selects matching versions only, even in a mixed-version reactor.
+        while IFS= read -r module; do
+          dir="$reactor/$module"
+          properties="$dir/target/maven-archiver/pom.properties"
+          group=$(sed -n 's/^groupId=//p' "$properties")
+          artifact=$(sed -n 's/^artifactId=//p' "$properties")
+          revision=$(sed -n 's/^version=//p' "$properties")
+          [[ "$group" =~ ^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*$ ]] || exit 1
+          [[ "$artifact" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ && -n "$revision" ]] || exit 1
+          [[ "$revision" == "$version" ]] || continue
+          # Limit JIT warm-up for this short-lived verifier. Maven and javac
+          # retain their own JVM settings for the build and all attached artifacts.
+          java -XX:TieredStopAtLevel=1 -cp "$classes:$MAVEN_HOME/lib/*" "${verifier//\//.}" --plugin "$dir" "$group" "$artifact" "$version"
+          dest="$stage/${group//.//}/$artifact/$version"
+          [[ ! -e "$dest" ]] || exit 1
+          mkdir -p "$dest"
+          cp "$dir/pom.xml" "$dest/$artifact-$version.pom"
+          for suffix in .jar -sources.jar -javadoc.jar; do
+            file="$dir/target/$artifact-$version$suffix"
+            unzip -tqq "$file"
+            cp "$file" "$dest/"
+          done
+        done < "$reactor/modules"
+        cd "$stage"
+        [[ -n "$(find . -type f -print -quit)" ]] || {
+          echo "::error::No plugin matches the release tag"
+          exit 1
+        }
+        find . -type f -exec touch -t "$timestamp" {} +
+        archive="$RUNNER_TEMP/unsigned.zip"
+        [[ ! -e "$archive" ]] || exit 1
+        find . -type f | sort | zip -Xq "$archive" -@
+        prerelease=false
+        if [[ "$version" == *-* ]]; then prerelease=true; fi
+        printf 'version=%s\nis-prerelease=%s\nchecksum=%s\n' "$version" "$prerelease" \
+          "$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

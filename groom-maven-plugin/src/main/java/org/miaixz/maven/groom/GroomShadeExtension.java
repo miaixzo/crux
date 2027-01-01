@@ -32,6 +32,8 @@ import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.project.MavenProject;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 
+import org.miaixz.maven.groom.shade.ShadeArtifacts;
+
 /**
  * Installs Groom's SPI merger in the existing Shade executions of each Maven project.
  *
@@ -42,9 +44,11 @@ import org.codehaus.plexus.util.xml.Xpp3Dom;
 public class GroomShadeExtension extends AbstractMavenLifecycleParticipant {
 
     /**
-     * Maven coordinates used to locate the Shade plugin in the effective project model.
+     * Creates the lifecycle participant for service descriptor merging for Maven.
      */
-    private static final String SHADE_PLUGIN = "org.apache.maven.plugins:maven-shade-plugin";
+    public GroomShadeExtension() {
+        // No initialization required.
+    }
 
     /**
      * Transformer name resolved by Shade's plugin class loader.
@@ -65,13 +69,10 @@ public class GroomShadeExtension extends AbstractMavenLifecycleParticipant {
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
         for (MavenProject project : session.getProjects()) {
-            Plugin shade = project.getPlugin(SHADE_PLUGIN);
-            if (shade == null) {
-                continue;
-            }
+            Plugin shade = project.getPlugin(ShadeArtifacts.PLUGIN);
             boolean needsGroom = false;
-            for (PluginExecution execution : shade.getExecutions()) {
-                if (execution.getGoals().contains("shade") && configureServices(execution)) {
+            for (PluginExecution execution : ShadeArtifacts.executions(shade)) {
+                if (configureServices(execution)) {
                     needsGroom = true;
                 }
             }
@@ -117,7 +118,7 @@ public class GroomShadeExtension extends AbstractMavenLifecycleParticipant {
     /**
      * Makes the transformer available in the Shade plugin realm using the same Groom version as the core extension.
      *
-     * @param shade the existing Shade plugin
+     * @param shade   the existing Shade plugin
      * @param project the project that owns the Shade execution
      * @throws MavenExecutionException if Groom is unavailable or a conflicting version is configured
      */

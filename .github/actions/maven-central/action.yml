@@ -2,6 +2,12 @@ name: Maven Central
 description: 'Publishes the Crux plugin modules in one Maven Central deployment'
 
 inputs:
+  deployment:
+    description: Lost Central receipt. Use RUN_ID:DEPLOYMENT_ID to identify a specific submission.
+    default: ''
+  checksum:
+    description: SHA-256 emitted by the build job for this exact archive.
+    required: true
   version:
     description: 'Release version used to identify the deployment.'
     required: true
@@ -20,12 +26,508 @@ runs:
           exit 1
         fi
 
-    - name: Sign and Publish Central Bundle
-      shell: sh
+    - name: Verify and Sign Central Bundle
+      shell: bash
       env:
-        RELEASE_VERSION: ${{ inputs.version }}
+        EXPECTED: ${{ inputs.checksum }}
+        VERSION: ${{ inputs.version }}
       run: |
-        set -eu
-        reactor="$(sh .github/scripts/reactor.sh)"
-        mvn -B -ntp -f "$reactor" "-DdeploymentName=crux-$RELEASE_VERSION" \
-          -DignorePublishedComponents=true -DwaitUntil=published deploy
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]] || exit 1
+        printf '%s  unsigned.zip\n' "$EXPECTED" | sha256sum --check --strict
+        mkdir central
+        unzip -q unsigned.zip -d central
+        cd central
+        # Exercise the staged plugin through Maven's parameter injector before signing.
+        # Seed a private repository with the release bytes so a cached plugin cannot
+        # satisfy the probe. Other plugin modules need not implement this goal.
+        find . -name '*.pom' -type f > ../plugins
+        [[ -s ../plugins ]] || exit 1
+        while IFS= read -r pom; do
+          probe=$(mktemp -d "$RUNNER_TEMP/probe.XXXXXXXX")
+          jar="${pom%.pom}.jar"
+          unzip -p "$jar" META-INF/maven/plugin.xml > "$probe/plugin.xml"
+          if ! grep -q '<goal>native-image</goal>' "$probe/plugin.xml"; then continue; fi
+          module=${pom%/*}
+          coordinate=${module%/*}
+          artifact=${coordinate##*/}
+          group=${coordinate%/*}
+          group=${group#./}
+          mkdir -p "$probe/repo/$module"
+          cp "$pom" "$jar" "$probe/repo/$module/"
+          (
+            cd "$probe"
+            # The verification goal must also work outside a Maven project.
+            # Use a POM-only inventory to exercise the staged descriptor and parameter binding.
+            mkdir model
+            cat > model/pom.xml <<EOF
+            <project><modelVersion>4.0.0</modelVersion><groupId>verify</groupId><artifactId>sample</artifactId>
+            <version>1.0.0</version><packaging>pom</packaging></project>
+        EOF
+            cat > plan.xml <<EOF
+            <verification format="1" revision="1.0.0" count="1">
+              <module root="$probe/model" identity="verify:sample:pom" installed="$probe/model/pom.xml"
+                      docs="false" implementation="false">
+                <sources count="0"/><ambiguous count="0"/><classes count="0"/><missing count="0"/><providers count="0"/>
+              </module>
+            </verification>
+        EOF
+            mvn -B -ntp "-Dmaven.repo.local=$probe/repo" "-Dgroom.verify.plan=$probe/plan.xml" -Drevision=1.0.0 \
+              "${group//\//.}:$artifact:$VERSION:verify" | tee verify.log
+            grep -Fq 'Groom verified 1 modules' verify.log
+            input=inputs/fixture/src/main/resources/META-INF/native-image/verify/input
+            mkdir -p "$input/1.0.0"
+            printf '%s\n' '<project><modelVersion>4.0.0</modelVersion><groupId>verify</groupId><artifactId>probe</artifactId><version>1.0.0</version></project>' > pom.xml
+            printf '%s\n' '[{"latest":true,"metadata-version":"1.0.0","tested-versions":["1.0.0"]}]' > "$input/index.json"
+            printf '%s\n' '{"reflection":[{"type":"verify.Sample"}]}' > "$input/1.0.0/reachability-metadata.json"
+            output=target/classes/META-INF/native-image/verify/probe
+            mvn -B -ntp "-Dmaven.repo.local=$probe/repo" "-Dgroom.nativeImage.projectRootDirectory=$probe/inputs" \
+              "${group//\//.}:$artifact:$VERSION:native-image"
+            grep -Fq '"verify.Sample"' "$output/1.0.0/reachability-metadata.json"
+            # Bind normalize without specifying a phase. Resolve the same input from
+            # a local dependency so a directory scan cannot mask missing runtime scope.
+            dependency=repo/verify/input/1.0.0/input-1.0.0
+            mkdir -p "${dependency%/*}" consumer
+            jar --create --file "$dependency.jar" -C inputs/fixture/src/main/resources META-INF
+            sed 's|<artifactId>probe</artifactId>|<artifactId>input</artifactId>|' pom.xml > "$dependency.pom"
+            cd consumer
+            cat > pom.xml <<EOF
+            <project>
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>verify</groupId><artifactId>consumer</artifactId><version>1.0.0</version>
+              <dependencies><dependency>
+                <groupId>verify</groupId><artifactId>input</artifactId><version>1.0.0</version><scope>runtime</scope>
+              </dependency></dependencies>
+              <build><plugins>
+                <plugin>
+                  <groupId>${group//\//.}</groupId><artifactId>$artifact</artifactId><version>$VERSION</version>
+                  <executions><execution><goals><goal>normalize</goal></goals></execution></executions>
+                </plugin>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId><artifactId>maven-shade-plugin</artifactId><version>3.6.2</version>
+                  <executions><execution><goals><goal>shade</goal></goals>
+                    <configuration><artifactSet><includes><include>verify:*:*</include></includes></artifactSet></configuration>
+                  </execution></executions>
+                </plugin>
+              </plugins></build>
+            </project>
+        EOF
+            mvn -B -ntp "-Dmaven.repo.local=$probe/repo" process-resources "${group//\//.}:$artifact:$VERSION:native-image"
+            grep -Fq '<artifactId>consumer</artifactId>' .groomed-pom.xml
+            grep -Fq '"verify.Sample"' target/classes/META-INF/native-image/verify/consumer/1.0.0/reachability-metadata.json
+          )
+        done < ../plugins
+        # Sign only verified Maven inputs. Record the original digests before
+        # signing, then recheck them before creating the final upload.
+        find . -type f | LC_ALL=C sort > ../inputs
+        [[ -s ../inputs && ! -e ../central.zip ]] || exit 1
+        while IFS= read -r file; do
+          [[ "$file" == */"$VERSION"/* && ( "$file" == *.jar || "$file" == *.pom ) ]] || exit 1
+          sha256sum "$file" >> ../original.sha256
+          printf '%s\n' "$MAVEN_GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback \
+            --passphrase-fd 0 --armor --detach-sign --output "$file.asc" "$file"
+          gpg --batch --verify "$file.asc" "$file"
+          for algorithm in md5 sha1 sha256 sha512; do
+            digest=$("${algorithm}sum" "$file" | cut -d' ' -f1)
+            printf '%s' "$digest" > "$file.$algorithm"
+          done
+        done < ../inputs
+        sha256sum --check --strict ../original.sha256
+        find . -type f | LC_ALL=C sort | zip -Xq ../central.zip -@
+        unzip -tqq ../central.zip
+        cd ..
+        sha256sum central.zip > central.sha256
+
+    # Persist the build identity before the only non-idempotent request. A retry
+    # reads both records from the original workflow and only polls an existing ID.
+    - name: Resolve Central Submission
+      id: history
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        EXPECTED: ${{ inputs.checksum }}
+        RECOVERY: ${{ inputs.deployment }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        export LC_ALL=C
+        api="repos/$GITHUB_REPOSITORY/actions"
+        workflow=$(gh api "$api/runs/$GITHUB_RUN_ID" --jq .workflow_id)
+        [[ "$workflow" =~ ^[0-9]+$ ]] || exit 1
+        uuid='^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$'
+        printf '%s\n' "$GITHUB_SHA" "$VERSION" "$EXPECTED" > intent
+        CENTRAL_AUTH=$(printf '%s:%s' "$MAVEN_CENTRAL_TOKEN_USERNAME" "$MAVEN_CENTRAL_TOKEN_PASSWORD" | base64 | tr -d '\n')
+        echo "::add-mask::$CENTRAL_AUTH"
+        printf 'CENTRAL_AUTH=%s\n' "$CENTRAL_AUTH" >> "$GITHUB_ENV"
+
+        # Sourced by the composite action. Keep diagnostics out of the receipt and status JSON.
+        central_details() {
+          local details
+          details=$(jq -Rasc '
+            . as $body | (try fromjson catch ($body | rtrimstr("\n"))) |
+            if type == "object" then
+              {errors, error, message, detail, title, reason, errorCode} | with_entries(select(.value != null))
+            else . end |
+            if . == {} or . == "" then "No error details returned" else . end
+          ' <<< "$1")
+          # Never let a response echo our authorization header or execute runner commands.
+          details=${details//"$CENTRAL_AUTH"/***}
+          details=${details//'##['/# #[}
+          printf '::%s::Central %s: %s\n' "${3:-error}" "$2" "${details//%/%25}" >&2
+        }
+
+        central_request() (
+          local operation=$1 endpoint=$2 response code rc=0
+          shift 2
+          response=$(mktemp) || return 1
+          trap 'rm -f "$response"' EXIT
+          code=$(printf 'Authorization: Bearer %s\n' "$CENTRAL_AUTH" |
+            curl --disable -sS --header @- --output "$response" --write-out '%{http_code}' \
+              "$@" "https://central.sonatype.com/api/v1/publisher/$endpoint") || rc=$?
+          if (( rc != 0 )) || [[ "$code" != 2?? ]]; then
+            central_details "$(<"$response")" "$operation HTTP $code (curl $rc)"
+            if [[ "$code" == 404 && "$endpoint" == status\?id=* ]]; then
+              echo 'A missing deployment is not proof of rejection. Check the original validation log and Central Portal before retrying.' >&2
+            fi
+            return 1
+          fi
+          cat "$response"
+        )
+
+        # Both history resolution and polling need the original purls as well as the state.
+        central_status() {
+          local deployment=$1 level=${2:-error}
+          status=$(central_request "status $deployment" "status?id=$deployment" \
+            --retry 3 --max-time 30 -X POST) || return 1
+          if ! state=$(jq -ser --arg id "$deployment" '
+            select(length == 1) | .[0] | select(.deploymentId == $id) |
+            .deploymentState | select(type == "string" and test("^[A-Z]+$"))' <<< "$status" 2>/dev/null); then
+            central_details "$status" "invalid status response for $deployment"
+            return 1
+          fi
+          if [[ "$state" == FAILED ]]; then
+            central_details "$status" "deployment $deployment FAILED" "$level"
+          fi
+        }
+
+        # Central may list a second, typed PURL for the same Maven plugin.
+        # Require every base coordinate exactly once and allow only its exact alias.
+        verify_coordinates() {
+          if ! jq -e --rawfile expected coordinates '
+            ($expected | split("\n")[:-1]) as $base |
+            .purls as $actual |
+            ($actual | type) == "array" and
+            ($actual | length) == ($actual | unique | length) and
+            ($base - $actual) == [] and
+            ($actual - $base - ($base | map(. + "?type=maven-plugin"))) == []
+          ' <<< "$status" >/dev/null; then
+            echo "::error::Unexpected Maven Central coordinates for deployment $id"
+            jq -ac --rawfile expected coordinates \
+              '{expected: ($expected | split("\n")[:-1]), actual: .purls}' <<< "$status" >&2
+            return 1
+          fi
+        }
+
+        # Composite steps run in separate shells. Share only function definitions, never credentials.
+        helpers=$(mktemp "$RUNNER_TEMP/central-functions.XXXXXXXX")
+        declare -f central_details central_request central_status verify_coordinates > "$helpers"
+        printf 'CENTRAL_FUNCTIONS=%s\n' "$helpers" >> "$GITHUB_ENV"
+
+        awk -F/ -v v="$VERSION" '/\.pom$/ {
+          group=$2
+          for(i=3;i<NF-2;i++) group=group "." $i
+          print "pkg:maven/" group "/" $(NF-2) "@" v
+        }' inputs | LC_ALL=C sort > coordinates
+        [[ -s coordinates ]] || exit 1
+        # Validate every page before trusting absence. A truncated response must
+        # never turn a previous submission into permission for another POST.
+        records() {
+          local record=$1 name="crux-$VERSION-$2"
+          gh api --paginate "$api/artifacts?name=$name&per_page=100" | jq -se --arg name "$name" '
+            [.[].artifacts[]] as $items |
+            if (length > 0 and all(.[]; .total_count == ($items|length)) and
+                all($items[]; .name == $name and .expired == false and (.size_in_bytes > 0 and .size_in_bytes < 65536))
+                and ($items|unique_by(.workflow_run.id)|length) == ($items|length))
+            then $items else error("Incomplete or expired Central history") end' > "$record.json"
+        }
+        records intent intent
+        records receipt receipt
+        jq -e --slurpfile intents intent.json '
+          ([.[].workflow_run.id] - [$intents[0][].workflow_run.id]) == []' receipt.json >/dev/null
+        jq -r '.[].workflow_run.id' intent.json > origins
+
+        # Bind the downloaded archive to the selected run and reject ambiguous
+        # records before interpreting the deployment identifier.
+        read_record() {
+          local kind=$1 run=${2:-$origin} artifact digest
+          artifact=$(jq -er --argjson run "$run" '.[] | select(.workflow_run.id==$run) | .id' "$kind.json")
+          digest=$(jq -er --argjson id "$artifact" '.[] | select(.id==$id) | .digest' "$kind.json")
+          [[ "$artifact" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
+          gh api "$api/artifacts/$artifact/zip" > record.zip
+          printf '%s  record.zip\n' "${digest#sha256:}" | sha256sum --check --strict
+          [[ "$(unzip -Z1 record.zip)" == "$kind" ]] || exit 1
+          unzip -p record.zip "$kind" > "previous-$kind"
+        }
+        # The deployment ID must have been printed by the original publishing job.
+        # A manually supplied FAILED deployment alone cannot authorize resubmission.
+        verify_acceptance() {
+          gh api --paginate "$api/runs/$origin/jobs?filter=all&per_page=100" |
+            jq -ser --arg sha "$original_sha" --argjson origin "$origin" '
+              [.[].jobs[]] as $jobs |
+              select(length > 0 and all(.[]; .total_count == ($jobs|length))) |
+              $jobs[] | select(.name == "Publish One Bundle to Maven Central" and
+                .run_id == $origin and .head_sha == $sha and .status == "completed") | .id' > jobs
+          : > accepted
+          while read -r job; do
+            [[ "$job" =~ ^[0-9]+$ ]] || exit 1
+            gh api "$api/jobs/$job/logs" | tr -d '\r' |
+              sed -En 's/^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z )?Central deployment ([0-9a-fA-F-]+)$/\2/p' >> accepted
+          done < jobs
+          printf '%s\n' "$id" | cmp - accepted
+        }
+
+        resume=''
+        retry=false
+        : > deployments
+        if [[ -n "$RECOVERY" ]]; then
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || exit 1
+          if [[ "$RECOVERY" != *:* ]]; then
+            missing=$(jq -er --slurpfile receipts receipt.json '
+              ([.[].workflow_run.id] - [$receipts[0][].workflow_run.id]) | select(length == 1) | first' intent.json)
+            RECOVERY="$missing:$RECOVERY"
+          fi
+        fi
+        while read -r origin; do
+          [[ "$origin" =~ ^[0-9]+$ ]] || exit 1
+          # Authenticate the historical build independently. A confirmed rejection may
+          # need a corrected commit, while a live submission must match byte for byte.
+          original_sha=$(gh api "$api/runs/$origin" | jq -er --argjson workflow "$workflow" \
+            'select(.workflow_id == $workflow) | .head_sha')
+          read_record intent
+          original_digest=$(sed -n '3p' previous-intent)
+          [[ "$original_sha" =~ ^[0-9a-f]{40}$ && "$original_digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          printf '%s\n' "$original_sha" "$VERSION" "$original_digest" | cmp - previous-intent
+          restore=false
+          expected_state=''
+          if jq -e --argjson run "$origin" 'any(.[]; .workflow_run.id == $run)' receipt.json >/dev/null; then
+            read_record receipt
+            id=$(cat previous-receipt)
+            printf '%s\n' "$id" | cmp - previous-receipt
+          else
+            records recovery "recovery-$origin"
+            source=$(jq -er 'if length == 0 then "none" elif length == 1 then .[0].workflow_run.id
+              else error("Ambiguous recovery") end' recovery.json)
+            if [[ "$source" != none ]]; then
+              [[ "$source" =~ ^[0-9]+$ ]] || exit 1
+              read_record recovery "$source"
+              expected_state=$(sed -n '4p' previous-recovery)
+              id=$(sed -n '5p' previous-recovery)
+              { cat previous-intent; printf '%s\n%s\n%s\n' "$expected_state" "$id" "$origin"; } | cmp - previous-recovery
+              if [[ "$expected_state" == STOPPED && "$source" == "$origin" && "$id" == - ]]; then
+                if [[ "$origin" == "$GITHUB_RUN_ID" ]]; then
+                  echo "::error::This run already retained a stopped intent. Start a new manual run for this tag."
+                  exit 1
+                fi
+                retry=true
+                continue
+              fi
+              [[ "$expected_state" == FAILED || "$expected_state" == PUBLISHED ]] || exit 1
+              recovery_sha=$(jq -er '.[0].workflow_run.head_sha' recovery.json)
+              [[ "$recovery_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              gh api "$api/runs/$source" | jq -e --arg sha "$recovery_sha" --argjson workflow "$workflow" \
+                '.event == "workflow_dispatch" and .head_sha == $sha and .workflow_id == $workflow' >/dev/null
+              if [[ "$RECOVERY" == "$origin:$id" ]]; then RECOVERY=''; fi
+            else
+              [[ "$RECOVERY" == "$origin:"* && "$origin" != "$GITHUB_RUN_ID" ]] || {
+                echo "::error::Missing receipt for run $origin. Reconcile with Central before retrying."
+                exit 1
+              }
+              id=${RECOVERY#*:}
+              RECOVERY=''
+              restore=true
+            fi
+          fi
+          [[ "$id" =~ $uuid ]] || exit 1
+          if grep -Fxiq "$id" deployments; then exit 1; fi
+          printf '%s\n' "$id" >> deployments
+          # A historical rejection can be recovered; it is not a new upload failure.
+          central_status "$id" warning
+          [[ -z "$expected_state" || "$state" == "$expected_state" ]] || exit 1
+          if [[ "$state" == FAILED ]]; then
+            if [[ "$origin" == "$GITHUB_RUN_ID" ]]; then
+              echo "::error::Deployment $id failed. After correcting the errors, use the Maven Central workflow for this tag."
+              exit 1
+            fi
+            if jq -e 'has("purls")' <<< "$status" >/dev/null; then
+              verify_coordinates
+            fi
+            if [[ "$restore" == true ]]; then
+              verify_acceptance
+              printf 'rejected=%s\n' "$origin" >> "$GITHUB_OUTPUT"
+            fi
+            retry=true
+          else
+            cmp intent previous-intent
+            [[ "$state" =~ ^(PENDING|VALIDATING|VALIDATED|PUBLISHING|PUBLISHED)$ && -z "$resume" ]] || exit 1
+            resume=$id
+            if [[ "$restore" == true ]]; then printf 'restored=%s\n' "$origin" >> "$GITHUB_OUTPUT"; fi
+          fi
+          if [[ "$restore" == true ]]; then
+            { cat previous-intent; printf '%s\n%s\n%s\n' "$([[ "$state" == FAILED ]] && echo FAILED || echo PUBLISHED)" \
+              "$id" "$origin"; } > recovery
+          fi
+        done < origins
+        [[ -z "$RECOVERY" ]] || exit 1
+        if [[ -n "$resume" ]]; then
+          printf '%s\n' "$resume" > receipt
+        else
+          [[ "$retry" == false || "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || exit 1
+          # Only an explicit absence for every coordinate permits an upload.
+          while read -r file; do
+            status=$(curl --disable -sS --retry 3 --max-time 30 -I -o /dev/null -w '%{http_code}' \
+              "https://repo.maven.apache.org/maven2/${file#./}")
+            [[ "$status" == 404 ]] || { echo "::error::Unexpected HTTP $status for $file"; exit 1; }
+          done < inputs
+        fi
+        printf 'resume=%s\n' "$resume" >> "$GITHUB_OUTPUT"
+
+    # Keep the recovered rejection before a new submission is possible.
+    - name: Retain Verified Central Rejection
+      if: steps.history.outputs.rejected != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: crux-${{ inputs.version }}-recovery-${{ steps.history.outputs.rejected }}
+        path: ${{ runner.temp }}/recovery
+        if-no-files-found: error
+
+    - name: Retain Central Intent
+      id: intent
+      if: ${{ !steps.history.outputs.resume }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: crux-${{ inputs.version }}-intent
+        path: ${{ runner.temp }}/intent
+        if-no-files-found: error
+
+    - name: Submit Central Bundle Once
+      id: submit
+      if: ${{ !steps.history.outputs.resume }}
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        # Recheck the remote tag after signing and history resolution. Only a
+        # failure before invoking curl can be recorded as a definite stop.
+        ref="refs/tags/$GITHUB_REF_NAME"
+        if [[ "$GITHUB_REF_TYPE" != tag || ( "$GITHUB_REF_NAME" != "$VERSION" && "$GITHUB_REF_NAME" != "v$VERSION" ) ]] ||
+            ! sha256sum --check --strict central.sha256 ||
+            ! remote=$(git -C "$GITHUB_WORKSPACE" ls-remote --exit-code origin "$ref" "$ref^{}" |
+              awk -v ref="$ref" '$2 == ref {tag=$1} $2 == ref "^{}" {peeled=$1}
+                END {print peeled ? peeled : tag}') ||
+            [[ "$remote" != "$GITHUB_SHA" || "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+          echo '::error::Central bundle or release tag changed before submission.'
+          echo 'stopped=true' >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+        source "$CENTRAL_FUNCTIONS"
+        id=$(central_request upload "upload?publishingType=AUTOMATIC&name=crux-$VERSION" \
+          --connect-timeout 15 --max-time 600 --form "bundle=@central.zip;type=application/octet-stream") || {
+          echo '::error::Upload outcome unknown. Check Central before retrying.'
+          exit 1
+        }
+        if [[ ! "$id" =~ ^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$ ]]; then
+          central_details "$id" "invalid upload response. Check Central before retrying"
+          exit 1
+        fi
+        printf '%s\n' "$id" > receipt
+        echo "Central deployment $id" | tee -a "$GITHUB_STEP_SUMMARY"
+
+    # A missing response, including a timeout, is never evidence of a skipped POST.
+    - name: Record Stop Before Submission
+      id: stopped
+      if: always() && steps.intent.outcome == 'success' && (steps.submit.outcome == 'skipped' || steps.submit.outputs.stopped == 'true')
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        { cat intent; printf 'STOPPED\n-\n%s\n' "$GITHUB_RUN_ID"; } > recovery
+
+    - name: Retain Stop Before Submission
+      if: always() && steps.stopped.outcome == 'success'
+      uses: actions/upload-artifact@v4
+      with:
+        name: crux-${{ inputs.version }}-recovery-${{ github.run_id }}
+        path: ${{ runner.temp }}/recovery
+        if-no-files-found: error
+
+    - name: Retain Central Receipt
+      if: ${{ !steps.history.outputs.resume }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: crux-${{ inputs.version }}-receipt
+        path: ${{ runner.temp }}/receipt
+        if-no-files-found: error
+
+    - name: Confirm Published Coordinates and Repository Bytes
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        id=$(cat receipt)
+        source "$CENTRAL_FUNCTIONS"
+        (cd central && sha256sum --check --strict ../original.sha256)
+        deadline=$((SECONDS + 1800))
+        # The Portal can finish before the repository serves every classifier.
+        # Retry reads only. A successful read with different bytes is terminal.
+        while (( SECONDS < deadline )); do
+          central_status "$id"
+          case "$state" in
+            PUBLISHED)
+              verify_coordinates
+              while read -r file; do
+                # Retry propagation delays and transient transport failures within
+                # the shared deadline. Never compare a partial or stale download.
+                while true; do
+                  remaining=$((deadline - SECONDS))
+                  (( remaining > 0 )) || { echo "::error::Timed out verifying $file"; exit 1; }
+                  if code=$(curl --disable -sS --connect-timeout 10 --max-time "$((remaining < 45 ? remaining : 45))" \
+                      -o observed --write-out '%{http_code}' "https://repo.maven.apache.org/maven2/${file#./}"); then
+                    case "$code" in
+                      200) break ;;
+                      404|408|429|5[0-9][0-9]) ;;
+                      *) echo "::error::Repository returned HTTP $code for $file"; exit 1 ;;
+                    esac
+                  else
+                    case $? in
+                      6|7|18|28|52|55|56) ;;
+                      *) echo "::error::Repository download failed for $file"; exit 1 ;;
+                    esac
+                  fi
+                  (( SECONDS + 10 < deadline )) || { echo "::error::Timed out verifying $file"; exit 1; }
+                  sleep 10
+                done
+                cmp "central/$file" observed
+              done < inputs
+              exit 0 ;;
+            PENDING|VALIDATING|VALIDATED|PUBLISHING) sleep 10 ;;
+            FAILED) exit 1 ;; # central_status already reported the component errors.
+            *) echo "::error::Deployment $id returned $state"; exit 1 ;;
+          esac
+        done
+        echo "::error::Timed out waiting for Central deployment $id"
+        exit 1
+
+    # A recovered success is durable only after the coordinate and byte checks above.
+    - name: Retain Verified Central Publication
+      if: steps.history.outputs.restored != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: crux-${{ inputs.version }}-recovery-${{ steps.history.outputs.restored }}
+        path: ${{ runner.temp }}/recovery
+        if-no-files-found: error

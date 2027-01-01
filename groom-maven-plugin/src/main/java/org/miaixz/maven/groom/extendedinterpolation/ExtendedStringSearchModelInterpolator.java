@@ -1,12 +1,12 @@
 package org.miaixz.maven.groom.extendedinterpolation;
 
-import javax.inject.Named;
-
 import java.io.File;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+
+import javax.inject.Named;
 
 import org.apache.maven.model.Model;
 import org.apache.maven.model.building.ModelBuildingRequest;
@@ -16,6 +16,8 @@ import org.codehaus.plexus.interpolation.ValueSource;
 
 /**
  * String-search model interpolator that can resolve values from a separate effective model.
+ *
+ * @author Kimi Liu
  */
 @Named
 public class ExtendedStringSearchModelInterpolator extends StringVisitorModelInterpolator
@@ -24,7 +26,8 @@ public class ExtendedStringSearchModelInterpolator extends StringVisitorModelInt
     /**
      * Expressions that must keep their original model-local values during interpolation.
      */
-    private static final List<String> NOT_INTERPOLATABLES = Stream.of(
+    private static final List<String> NOT_INTERPOLATABLES = Stream
+            .of(
                     "basedir",
                     "baseUri",
                     "build.directory",
@@ -33,8 +36,7 @@ public class ExtendedStringSearchModelInterpolator extends StringVisitorModelInt
                     "build.scriptSourceDirectory",
                     "build.testSourceDirectory",
                     "reporting.outputDirectory")
-            .flatMap(suffix -> Stream.of(suffix, "pom." + suffix, "project." + suffix))
-            .collect(Collectors.toList());
+            .flatMap(suffix -> Stream.of(suffix, "pom." + suffix, "project." + suffix)).collect(Collectors.toList());
 
     /**
      * Effective model currently used as value-source origin for interpolation.
@@ -60,7 +62,10 @@ public class ExtendedStringSearchModelInterpolator extends StringVisitorModelInt
      */
     @Override
     protected List<ValueSource> createValueSources(
-            Model model, File projectDir, ModelBuildingRequest config, ModelProblemCollector problems) {
+            Model model,
+            File projectDir,
+            ModelBuildingRequest config,
+            ModelProblemCollector problems) {
 
         if (valueSourceOriginModel.isPresent()) {
             return FilteringValueSourceWrapper.wrap(

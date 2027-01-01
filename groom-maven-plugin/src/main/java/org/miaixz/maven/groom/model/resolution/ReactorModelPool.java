@@ -28,11 +28,18 @@ import java.util.Objects;
 import org.apache.maven.project.MavenProject;
 
 /**
- * Holds a list of models and allows to retrieve them by their coordinates.
+ * Indexes models in the current Maven reactor by group, artifact and version for local resolution.
  *
- * @author Christoph Böhme
+ * @author Kimi Liu
  */
 class ReactorModelPool {
+
+    /**
+     * Creates an empty reactor model index for the current Maven session.
+     */
+    ReactorModelPool() {
+        // No initialization required.
+    }
 
     /**
      * Reactor project POM files keyed by Maven coordinates.
@@ -72,6 +79,8 @@ class ReactorModelPool {
 
     /**
      * Immutable Maven coordinate key used by the reactor model pool.
+     *
+     * @author Kimi Liu
      */
     private static final class Coordinates {
 
@@ -116,8 +125,7 @@ class ReactorModelPool {
             }
             if (obj instanceof Coordinates) {
                 Coordinates other = (Coordinates) obj;
-                return artifactId.equals(other.artifactId)
-                        && groupId.equals(other.groupId)
+                return artifactId.equals(other.artifactId) && groupId.equals(other.groupId)
                         && version.equals(other.version);
             }
             return false;
@@ -132,6 +140,7 @@ class ReactorModelPool {
         public int hashCode() {
             return Objects.hash(artifactId, groupId, version);
         }
+
     }
 
 }

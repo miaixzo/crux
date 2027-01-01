@@ -46,15 +46,12 @@ import org.eclipse.sisu.Nullable;
 
 /**
  * Works around thread safety issues when modifying the global singleton
- * {@link org.apache.maven.model.building.DefaultModelBuilder DefaultModelBuilder}
- * with custom {@link ProfileInjector} and {@link ProfileSelector}. Instead of modifying the global
- * {@code DefaultModelBuilder}, this class
- * creates a new {@code DefaultModelBuilder} and equips it with the currently active components like
- * {@link ModelProcessor}, {@link ModelValidator} etc.
- * which might have been modified/provided by other Maven extensions.
+ * {@link org.apache.maven.model.building.DefaultModelBuilder DefaultModelBuilder} with custom {@link ProfileInjector}
+ * and {@link ProfileSelector}. Instead of modifying the global {@code DefaultModelBuilder}, this class creates a new
+ * {@code DefaultModelBuilder} and equips it with the currently active components like {@link ModelProcessor},
+ * {@link ModelValidator} etc. which might have been modified/provided by other Maven extensions.
  *
- * @author Falko Modler
- * @since 1.2.3
+ * @author Kimi Liu
  */
 @Named
 public class ModelBuilderThreadSafetyWorkaround {
@@ -167,30 +164,23 @@ public class ModelBuilderThreadSafetyWorkaround {
      * @throws ModelBuildingException if Maven cannot build the requested model.
      */
     public ModelBuildingResult build(
-            ModelBuildingRequest buildingRequest, ProfileInjector customInjector, ProfileSelector customSelector)
-            throws ModelBuildingException {
+            ModelBuildingRequest buildingRequest,
+            ProfileInjector customInjector,
+            ProfileSelector customSelector) throws ModelBuildingException {
         // note: there is neither DefaultModelBuilder.get*(), nor DefaultModelBuilder.clone()
-        return new DefaultModelBuilderFactory()
-                .newInstance()
-                .setProfileInjector(customInjector)
+        return new DefaultModelBuilderFactory().newInstance().setProfileInjector(customInjector)
                 .setProfileSelector(customSelector)
                 // apply currently active ModelProcessor etc. to support extensions like jgitver
                 .setDependencyManagementImporter(dependencyManagementImporter)
                 .setDependencyManagementInjector(dependencyManagementInjector)
-                .setInheritanceAssembler(inheritanceAssembler)
-                .setLifecycleBindingsInjector(lifecycleBindingsInjector)
-                .setModelInterpolator(modelInterpolator)
-                .setModelNormalizer(modelNormalizer)
-                .setModelPathTranslator(modelPathTranslator)
-                .setModelProcessor(modelProcessor)
-                .setModelUrlNormalizer(modelUrlNormalizer)
-                .setModelValidator(modelValidator)
+                .setInheritanceAssembler(inheritanceAssembler).setLifecycleBindingsInjector(lifecycleBindingsInjector)
+                .setModelInterpolator(modelInterpolator).setModelNormalizer(modelNormalizer)
+                .setModelPathTranslator(modelPathTranslator).setModelProcessor(modelProcessor)
+                .setModelUrlNormalizer(modelUrlNormalizer).setModelValidator(modelValidator)
                 .setPluginConfigurationExpander(pluginConfigurationExpander)
                 .setPluginManagementInjector(pluginManagementInjector)
-                .setReportConfigurationExpander(reportConfigurationExpander)
-                .setReportingConverter(reportingConverter)
-                .setSuperPomProvider(superPomProvider)
-                .build(buildingRequest);
+                .setReportConfigurationExpander(reportConfigurationExpander).setReportingConverter(reportingConverter)
+                .setSuperPomProvider(superPomProvider).build(buildingRequest);
     }
 
 }

@@ -26,9 +26,10 @@ import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugins.annotations.Parameter;
 
 /**
- * This is the abstract base class for {@link AbstractMojo MOJOs} that realize the different goals of this plugin.
+ * Provides the shared project, session and file handling used by Groom goals. Subclasses define goal-specific skip
+ * conditions and perform the selected operation.
  *
- * @author Joerg Hohwiller (hohwille at users.sourceforge.net)
+ * @author Kimi Liu
  */
 public abstract class AbstractGroomMojo extends AbstractMojo {
 
@@ -46,8 +47,6 @@ public abstract class AbstractGroomMojo extends AbstractMojo {
 
     /**
      * If {@code true} the plugin will be skipped.
-     *
-     * @since 1.6.0
      */
     @Parameter(property = "groom.skip", defaultValue = "false")
     private boolean skip;

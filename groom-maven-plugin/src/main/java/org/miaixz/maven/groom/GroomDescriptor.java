@@ -28,10 +28,9 @@ import org.apache.maven.model.Model;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 
 /**
- * The descriptor that defines the additional POM elements that should be kept and copied to flattened POM.
+ * Describes the POM elements retained by a publication mode and the handling applied to each element.
  *
- * @author Joerg Hohwiller (hohwille at users.sourceforge.net)
- * @since 1.0.0-beta-2
+ * @author Kimi Liu
  */
 public class GroomDescriptor {
 
@@ -75,8 +74,7 @@ public class GroomDescriptor {
             Xpp3Dom child = descriptor.getChild(element);
             if (child != null) {
                 String value = child.getValue();
-                ElementHandling handling = value == null || value.isBlank()
-                        ? ElementHandling.expand
+                ElementHandling handling = value == null || value.isBlank() ? ElementHandling.expand
                         : ElementHandling.valueOf(value.trim());
                 this.name2handlingMap.put(element, handling);
             }

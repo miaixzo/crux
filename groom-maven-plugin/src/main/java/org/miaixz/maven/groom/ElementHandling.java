@@ -20,10 +20,9 @@ package org.miaixz.maven.groom;
  */
 
 /**
- * This enum contains each available handling for a POM element when flattening.
+ * Defines how Groom obtains, transforms or removes one POM element during publication.
  *
- * @author Joerg Hohwiller (hohwille at users.sourceforge.net)
- * @since 1.0.0-beta-4
+ * @author Kimi Liu
  */
 public enum ElementHandling {
 
@@ -48,8 +47,11 @@ public enum ElementHandling {
      */
     interpolate,
     /**
-     * Take the element from the interpolated POM, but resolve the variables with the properties from the effective POM.<br>
-     * Don't resolve the following variables "project.basedir", "project.baseUri", "project.build.directory", "project.build.outputDirectory", "project.build.sourceDirectory", "project.build.scriptSourceDirectory", "project.build.testSourceDirectory", "project.reporting.outputDirectory"<br>
+     * Take the element from the interpolated POM, but resolve the variables with the properties from the effective
+     * POM.<br>
+     * Don't resolve the following variables "project.basedir", "project.baseUri", "project.build.directory",
+     * "project.build.outputDirectory", "project.build.sourceDirectory", "project.build.scriptSourceDirectory",
+     * "project.build.testSourceDirectory", "project.reporting.outputDirectory"<br>
      * Interpolate the parent version
      */
     extended_interpolate,

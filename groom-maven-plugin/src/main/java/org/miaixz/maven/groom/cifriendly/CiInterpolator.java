@@ -26,8 +26,10 @@ import org.apache.maven.model.building.ModelBuildingRequest;
 import org.apache.maven.model.building.ModelProblemCollector;
 
 /**
- * A shameless replacement of ModelInterpolator from maven-model-builder.
- * Made because of class loading issues that ensued when using ModelInterpolator interface.
+ * Defines the model interpolation boundary for Maven CI-friendly versions. The separate interface isolates callers from
+ * class loader differences in Maven model builders.
+ *
+ * @author Kimi Liu
  */
 public interface CiInterpolator {
 

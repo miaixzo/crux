@@ -18,11 +18,11 @@
  */
 package org.miaixz.maven.groom;
 
-import javax.inject.Named;
-import javax.inject.Singleton;
-
 import java.util.HashMap;
 import java.util.Map;
+
+import javax.inject.Named;
+import javax.inject.Singleton;
 
 import org.apache.maven.model.Model;
 import org.apache.maven.model.ModelBase;
@@ -32,16 +32,10 @@ import org.apache.maven.model.inheritance.DefaultInheritanceAssembler;
 import org.apache.maven.model.merge.MavenModelMerger;
 
 /**
- * The DefaultInheritanceAssembler is encapsulating the InheritanceModelMerger.
- * The only way to override functionality needed is to define an own InheritanceAssembler
- * to provide the needed ModelMerger.
- * The container is providing the InheritanceAssembler.
- * This class will be configured in the META-INF/sisu/javax.inject.Named by the sisu-maven-plugin.
- * <p>
- * see issue https://github.com/mojohaus/flatten-maven-plugin/issues/220
+ * Supplies a dedicated model merger when Groom builds the direct-dependency view. The merger controls dependency
+ * inheritance while Maven assembles the remaining model elements.
  *
- * @author kemalsoysal
- * @author ralfluebeck
+ * @author Kimi Liu
  */
 @Singleton
 @Named
@@ -80,7 +74,10 @@ public class DirectDependenciesInheritanceAssembler extends DefaultInheritanceAs
      */
     @Override
     public void assembleModelInheritance(
-            Model child, Model parent, ModelBuildingRequest request, ModelProblemCollector problems) {
+            Model child,
+            Model parent,
+            ModelBuildingRequest request,
+            ModelProblemCollector problems) {
         Map<Object, Object> hints = new HashMap<>();
         String childPath = child.getProperties().getProperty(CHILD_DIRECTORY_PROPERTY, child.getArtifactId());
         hints.put(CHILD_DIRECTORY, childPath);
@@ -89,8 +86,8 @@ public class DirectDependenciesInheritanceAssembler extends DefaultInheritanceAs
     }
 
     /**
-     * copied from super implementation because it is private though the adjustment
-     * is only for compatibility due to the comment with Maven 2.0
+     * copied from super implementation because it is private though the adjustment is only for compatibility due to the
+     * comment with Maven 2.0
      *
      * @param child          the child model
      * @param parent         the parent model
@@ -104,13 +101,11 @@ public class DirectDependenciesInheritanceAssembler extends DefaultInheritanceAs
             String childName = child.getArtifactId();
 
             /*
-             * This logic (using filesystem, against wanted independence from the user
-             * environment) exists only for the sake of backward-compat with 2.x (MNG-5000).
-             * In general, it is wrong to base URL inheritance on the module directory names
-             * as this information is unavailable for POMs in the repository. In other
-             * words, modules where artifactId != moduleDirName will see different effective
-             * URLs depending on how the model was constructed (from filesystem or from
-             * repository).
+             * This logic (using filesystem, against wanted independence from the user environment) exists only for the
+             * sake of backward-compat with 2.x (MNG-5000). In general, it is wrong to base URL inheritance on the
+             * module directory names as this information is unavailable for POMs in the repository. In other words,
+             * modules where artifactId != moduleDirName will see different effective URLs depending on how the model
+             * was constructed (from filesystem or from repository).
              */
             if (child.getProjectDirectory() != null) {
                 childName = child.getProjectDirectory().getName();
@@ -144,6 +139,8 @@ public class DirectDependenciesInheritanceAssembler extends DefaultInheritanceAs
 
     /**
      * Model merger that can suppress inherited dependencies for the direct dependency mode.
+     *
+     * @author Kimi Liu
      */
     protected class DirectDependenciesInheritanceModelMerger
             extends DefaultInheritanceAssembler.InheritanceModelMerger {
@@ -178,12 +175,16 @@ public class DirectDependenciesInheritanceAssembler extends DefaultInheritanceAs
          */
         @Override
         protected void mergeModelBase_Dependencies(
-                ModelBase target, ModelBase source, boolean sourceDominant, Map<Object, Object> context) {
+                ModelBase target,
+                ModelBase source,
+                boolean sourceDominant,
+                Map<Object, Object> context) {
             if (groomDependencyMode == GroomDependencyMode.direct) {
                 return;
             }
             super.mergeModelBase_Dependencies(target, source, sourceDominant, context);
         }
+
     }
 
 }

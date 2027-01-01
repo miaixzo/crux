@@ -1,0 +1,78 @@
+name: Recover GitHub Release
+run-name: Recover GitHub Release from run ${{ inputs.run-id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: Maven Central workflow run ID whose artifacts are already published
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'miaixzo/crux' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      commit: ${{ steps.check.outputs.commit }}
+    steps:
+      - name: Match original build to public Maven Central files
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run-id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || exit 1
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          jq -e '.path == ".github/workflows/maven-central.yml" and .status == "completed" and
+            (.event == "push" or .event == "workflow_dispatch")' <<< "$run" >/dev/null
+          tag=$(jq -er .head_branch <<< "$run")
+          commit=$(jq -er .head_sha <<< "$run")
+          version=${tag#v}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ && "$commit" =~ ^[0-9a-f]{40}$ ]] || exit 1
+
+          # An attempt may reuse an earlier build. Only the archive bound to the upload intent is valid.
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "crux-$version-intent"
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -p "crux-$RUN_ID-*"
+          digest=$(sed -n '3p' intent)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          printf '%s\n' "$commit" "$version" "$digest" | cmp - intent
+          archive=$(find . -name unsigned.zip -type f -exec sha256sum {} + |
+            awk -v digest="$digest" '$1 == digest {print $2; exit}')
+          [[ -n "$archive" ]] || { echo '::error::Original build archive not found'; exit 1; }
+
+          unzip -Z1 "$archive" > files
+          grep -q '\.pom$' files
+          while IFS= read -r file; do
+            [[ "$file" =~ ^[a-zA-Z0-9_./-]+$ && "$file" != *..* && "$file" == */"$version"/* ]] || exit 1
+            curl --disable -fsS --retry 3 --max-time 60 -o observed "https://repo.maven.apache.org/maven2/$file"
+            unzip -p "$archive" "$file" | cmp - observed
+            echo "Verified $file"
+          done < files
+          printf 'tag=%s\nversion=%s\ncommit=%s\n' "$tag" "$version" "$commit" >> "$GITHUB_OUTPUT"
+
+  github-release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: github-release-${{ needs.verify.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Create missing GitHub Release
+        uses: ./.github/actions/create-release
+        with:
+          tag: ${{ needs.verify.outputs.tag }}
+          version: ${{ needs.verify.outputs.version }}
+          verified-commit: ${{ needs.verify.outputs.commit }}
+          prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}

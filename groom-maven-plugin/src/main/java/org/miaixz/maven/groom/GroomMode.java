@@ -22,17 +22,15 @@ package org.miaixz.maven.groom;
 import org.apache.maven.model.Model;
 
 /**
- * This enum contains the predefined modes how to deal with {@link GroomDescriptor additional POM elements} when
- * {@link GroomMojo generating the flattened POM}.
+ * Defines the predefined {@link GroomDescriptor} policies used by {@link GroomMojo} to generate publication POMs.
  *
- * @author Joerg Hohwiller (hohwille at users.sourceforge.net)
- * @since 1.0.0-beta-2
+ * @author Kimi Liu
  */
 public enum GroomMode {
 
     /**
-     * For Open-Source-Software projects that want to keep all {@link GroomDescriptor optional POM elements} except
-     * for {@link Model#getRepositories() repositories} and {@link Model#getPluginRepositories() pluginRepositories}.
+     * For Open-Source-Software projects that want to keep all {@link GroomDescriptor optional POM elements} except for
+     * {@link Model#getRepositories() repositories} and {@link Model#getPluginRepositories() pluginRepositories}.
      */
     oss,
 
@@ -71,8 +69,8 @@ public enum GroomMode {
     fatjar,
 
     /**
-     * Only resolves variables revision, sha1 and changelist. Keeps everything else.
-     * See <a href="https://maven.apache.org/maven-ci-friendly.html">Maven CI Friendly</a> for further details.
+     * Only resolves variables revision, sha1 and changelist. Keeps everything else. See
+     * <a href="https://maven.apache.org/maven-ci-friendly.html">Maven CI Friendly</a> for further details.
      */
     resolveCiFriendliesOnly;
 
@@ -110,9 +108,11 @@ public enum GroomMode {
             case defaults:
                 descriptor.setRepositories(ElementHandling.expand);
                 break;
+
             case fatjar:
                 descriptor.setDependencies(ElementHandling.remove);
                 break;
+
             case resolveCiFriendliesOnly:
                 descriptor.setBuild(ElementHandling.interpolate);
                 descriptor.setCiManagement(ElementHandling.interpolate);
@@ -143,6 +143,7 @@ public enum GroomMode {
                 descriptor.setUrl(ElementHandling.interpolate);
                 descriptor.setVersion(ElementHandling.resolve);
                 break;
+
             case clean:
                 // nothing to do...
                 break;
@@ -153,4 +154,5 @@ public enum GroomMode {
         }
         return descriptor;
     }
+
 }

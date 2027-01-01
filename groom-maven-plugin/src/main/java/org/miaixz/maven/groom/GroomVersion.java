@@ -33,7 +33,10 @@ import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.project.MavenProject;
 
 /**
- * Resolves and validates repository and Groom extension versions.
+ * Resolves the project revision and the loaded Groom extension version. Model processing and core extension
+ * initialization share the same validation rules.
+ *
+ * @author Kimi Liu
  */
 public final class GroomVersion {
 
@@ -190,8 +193,7 @@ public final class GroomVersion {
      * @return processed text
      */
     public static String replacePlaceholders(String text, String projectVersion, String groomVersion) {
-        return replaceGroomVersionPlaceholder(
-                replaceProjectVersionPlaceholders(text, projectVersion), groomVersion);
+        return replaceGroomVersionPlaceholder(replaceProjectVersionPlaceholders(text, projectVersion), groomVersion);
     }
 
     /**
@@ -205,8 +207,7 @@ public final class GroomVersion {
         if (text == null) {
             return null;
         }
-        return text.replace("${revision}", projectVersion)
-                .replace("${project.version}", projectVersion)
+        return text.replace("${revision}", projectVersion).replace("${project.version}", projectVersion)
                 .replace("${bus.version}", projectVersion);
     }
 
@@ -279,8 +280,8 @@ public final class GroomVersion {
             throws MojoExecutionException {
         String current = properties.getProperty(name);
         if (current != null && !current.isBlank() && !current.trim().equals(version)) {
-            throw new MojoExecutionException("Maven property '" + name + "' is '" + current.trim() + "' but "
-                    + source + " is '" + version + "'.");
+            throw new MojoExecutionException("Maven property '" + name + "' is '" + current.trim() + "' but " + source
+                    + " is '" + version + "'.");
         }
         properties.setProperty(name, version);
     }

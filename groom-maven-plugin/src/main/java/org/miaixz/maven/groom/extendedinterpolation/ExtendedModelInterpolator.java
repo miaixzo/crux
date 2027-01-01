@@ -9,6 +9,8 @@ import org.apache.maven.model.interpolation.ModelInterpolator;
 
 /**
  * Model interpolator extension that allows one model to provide value sources while another model is interpolated.
+ *
+ * @author Kimi Liu
  */
 public interface ExtendedModelInterpolator extends ModelInterpolator {
 

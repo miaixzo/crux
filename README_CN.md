@@ -31,6 +31,8 @@ Crux 是 Miaixz 项目使用的 Maven 插件合集，用于沉淀可复用的构
 | `groom:normalize` | `groom:groom` 的别名，用于发布 POM 规范化流程。 |
 | `groom:clean` | 删除生成的发布 POM，绑定 Maven `clean` 阶段。 |
 | `groom:native-image` | 合并多模块 GraalVM native-image 元数据，并重写主包和源码包中的 native-image 配置；支持 GraalVM 21 旧式 `*-config.json` 文件和 GraalVM 25 `reachability-metadata.json` 文件。 |
+| `groom:shade-inputs` | 按有效 Shade 配置重新解析运行时 JAR，导出校验所需的坐标。 |
+| `groom:verify` | 在一次调用中校验已安装模块的 Maven 模型、编译清单、归档描述符、公开文档和 SPI 实现。 |
 
 以 Maven Core Extension 加载时，Groom 会在已有的 Maven Shade 执行中自动合并 `META-INF/services/*`。合并范围由 Shade 的打包规则决定，保留提供者顺序，并按 Shade 的重定位规则改写接口名和提供者类名。显式配置的资源转换器优先，无需额外配置。
 
@@ -39,32 +41,48 @@ Crux 是 Miaixz 项目使用的 Maven 插件合集，用于沉淀可复用的构
 生成规范化 POM：
 
 ```bash
-mvn org.miaixz.maven:groom-maven-plugin:2.0.7:groom
+mvn org.miaixz.maven:groom-maven-plugin:2.3.0:groom
 ```
 
 使用别名目标：
 
 ```bash
-mvn org.miaixz.maven:groom-maven-plugin:2.0.7:normalize
+mvn org.miaixz.maven:groom-maven-plugin:2.3.0:normalize
 ```
 
 删除生成文件：
 
 ```bash
-mvn org.miaixz.maven:groom-maven-plugin:2.0.7:clean
+mvn org.miaixz.maven:groom-maven-plugin:2.3.0:clean
 ```
 
 只生成发布 POM，不让当前 Maven 构建切换到生成后的 POM：
 
 ```bash
-mvn org.miaixz.maven:groom-maven-plugin:2.0.7:normalize -Dgroom.updatePomFile=false
+mvn org.miaixz.maven:groom-maven-plugin:2.3.0:normalize -Dgroom.updatePomFile=false
 ```
 
 合并 native-image 元数据：
 
 ```bash
-mvn org.miaixz.maven:groom-maven-plugin:2.0.7:native-image
+mvn org.miaixz.maven:groom-maven-plugin:2.3.0:native-image
 ```
+
+### 聚合与校验
+
+存在一个生效的 Shade 执行时，`native-image` 直接读取运行时 JAR 中与其坐标对应的元数据，按模块合并索引。显式指定 `-Dgroom.nativeImage.projectRootDirectory` 时优先扫描该目录。未配置 Shade 时默认扫描项目上级目录并排除当前模块。多个生效的 Shade 执行需要先明确输入范围。
+
+在聚合模块执行 `shade-inputs`，指定 `-Dgroom.shade.output=文件路径`。UTF-8 文件首行为数量，后续每行记录 `groupId:artifactId:version:classifier`，无分类器时保留末尾分隔符。
+
+归档扫描器生成清单后，可在仓库根目录执行下列命令。校验只读取本地文件，必须先完成安装。
+
+```bash
+mvn -o -N org.miaixz.maven:groom-maven-plugin:2.3.0:verify -Drevision="$(cat VERSION)" -Dgroom.verify.plan=verification.xml
+```
+
+清单格式为 UTF-8 XML。根元素 `verification` 声明 `format="1"`、`revision` 和 `count`。每个 `module` 声明绝对路径 `root`、`installed`、JAR 模块的 `binary` 和可选的两阶段父 POM `publication`，另需 `identity="groupId:artifactId:jar"` 或 `pom` 类型、布尔属性 `docs` 和 `implementation`。依次提供 `sources`、`ambiguous`、`classes`、`missing` 和 `providers`，每项均需 `count`，内容分别为源码、需语法解析的源码、编译类、缺少文档的类型页面和外部 SPI 实现类的相对路径，每行一项。空集合也需声明。
+
+归档扫描器可通过 Groom JAR 和 Maven 3 的 `lib/*` 直接调用 `org.miaixz.maven.groom.verify.ArtifactVerifier - REVISION`，从标准输入流式提交同一清单。仅当退出码为零且确认数量与计划一致时才允许打包。归档字节、签名和 Native 覆盖率仍由调用方校验。
 
 ### 标准配置
 
@@ -72,7 +90,7 @@ mvn org.miaixz.maven:groom-maven-plugin:2.0.7:native-image
 <plugin>
     <groupId>org.miaixz.maven</groupId>
     <artifactId>groom-maven-plugin</artifactId>
-    <version>2.0.7</version>
+    <version>2.3.0</version>
     <extensions>true</extensions>
     <configuration>
         <outputDirectory>${project.build.directory}</outputDirectory>
@@ -160,7 +178,7 @@ Groom 始终根据已加载构件的元数据解析该占位符；它与仓库�
 | `skip` / `groom.skip` | `false` | 跳过插件的全部目标。 |
 | `skipGroom` / `groom.groom.skip` | `false` | 仅跳过 `groom` 和 `normalize` 目标。 |
 | `skipClean` / `groom.clean.skip` | `false` | 仅跳过 `clean` 目标。 |
-| `excludedModules` / `groom.nativeImage.excludedModules` | `bus-all,bus-bom` | native-image 元数据扫描时排除的模块目录名。 |
+| `excludedModules` / `groom.nativeImage.excludedModules` | 空 | 目录模式按模块目录名排除，Shade 模式按依赖 artifactId 排除。 |
 | `skipNativeImage` / `groom.nativeImage.skip` | `false` | 仅跳过 `native-image` 目标。 |
 | `rewriteJar` / `groom.nativeImage.rewriteJar` | `true` | 是否重写主包中的 native-image 元数据和 Manifest。 |
 | `rewriteSourcesJar` / `groom.nativeImage.rewriteSourcesJar` | `true` | 是否重写源码包中的 native-image 元数据。 |

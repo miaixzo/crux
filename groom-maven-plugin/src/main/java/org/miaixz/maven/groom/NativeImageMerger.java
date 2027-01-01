@@ -21,6 +21,8 @@ package org.miaixz.maven.groom;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -28,46 +30,17 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import org.apache.maven.model.Resource;
 import org.apache.maven.plugin.logging.Log;
+import org.codehaus.plexus.util.DirectoryScanner;
+
+import org.miaixz.maven.groom.verify.ArchiveVerifier;
 
 /**
- * GraalVM Native Image Configuration Consolidator
- * <p>
- * An enterprise-grade Java implementation for cross-platform consolidation of GraalVM Native Image configuration
- * artifacts. This sophisticated utility dynamically discovers and merges all native-image configuration files from
- * multiple bus-* modules into a unified bus-all distribution package.
- * <p>
- * Core Capabilities: - Dynamic discovery and consolidation of all configuration file types - Intelligent artifact
- * merging with advanced deduplication algorithms - Adaptive JSON structure preservation and validation - Cross-platform
- * compatibility (Windows, macOS, Linux) - Automatic project metadata detection and version management - Extensible
- * architecture supporting arbitrary configuration types
- * <p>
- * Architecture: This consolidator follows a modular design pattern with clear separation of concerns: - Discovery
- * Layer: Dynamic project and artifact detection - Processing Layer: Configuration parsing and merging logic -
- * Validation Layer: Structure preservation and integrity checks - Output Layer: Standardized file generation and
- * metadata management
- * <p>
- * Usage Examples:
- *
- * <pre>
- * // Maven integration (recommended):
- * {@code <java classname="org.miaixz.bus.Nativex"
- *           classpath="${project.build.outputDirectory}"
- *           fork="true"
- *           failonerror="false">
- *     <arg value="${project.version}" />
- * </java>}
- *
- * // Direct execution:
- * {@code
- * java - cp < classpath > org.miaixz.bus.Nativex[version]
- * }
- * </pre>
+ * Selects a compatible Native Image baseline for each input coordinate. Merges registrations and options in dependency
+ * order and limits the published version claims to releases tested by all participating indexes.
  *
  * @author Kimi Liu
- * @see <a href="https://graalvm.org/latest/reference/native-image/BuildConfiguration/">GraalVM Native Image
- * Configuration</a>
- * @since Java 21+
  */
 final class NativeImageMerger {
 
@@ -107,24 +80,19 @@ final class NativeImageMerger {
     private static final List<String> FOREIGN_SECTIONS = List.of("downcalls", "upcalls", "directUpcalls");
 
     /**
-     * Matcher used to read the native-image default-for selector from module metadata.
-     */
-    private static final Pattern DEFAULT_FOR_PROPERTY_PATTERN = Pattern.compile("\"default-for\"\\s*:\\s*\"([^\"]+)\"");
-
-    /**
      * Root directory that contains the module directories to scan.
      */
     private final Path projectRootDirectory;
 
     /**
+     * Project-owned files indexed once for version selection, merging and index generation.
+     */
+    private final List<Path> resources;
+
+    /**
      * Base output directory for consolidated native-image configurations.
      */
     private final Path outputBaseDirectory;
-
-    /**
-     * Fully qualified module identifier for metadata.
-     */
-    private final String moduleIdentifier;
 
     /**
      * Project group identifier used to select module-owned native-image metadata.
@@ -148,163 +116,466 @@ final class NativeImageMerger {
      * @param outputBaseDirectory  the output directory for the consolidated native-image metadata
      * @param moduleIdentifier     the consolidated module identifier
      * @param excludedModules      the module directory names excluded from scans
+     * @param resources            archive entries or null to index the configured directory
+     * @param local                original Maven resource roots of the consuming module
      * @param log                  the Maven logger used for status output
+     * @throws IOException if the directory input cannot be indexed
      */
-    NativeImageMerger(
-            Path projectRootDirectory,
-            Path outputBaseDirectory,
-            String moduleIdentifier,
-            Set<String> excludedModules,
-            Log log) {
+    NativeImageMerger(Path projectRootDirectory, Path outputBaseDirectory, String moduleIdentifier,
+            Set<String> excludedModules, List<Path> resources, List<Resource> local, Log log) throws IOException {
         this.projectRootDirectory = projectRootDirectory;
         this.outputBaseDirectory = outputBaseDirectory;
-        this.moduleIdentifier = moduleIdentifier;
         this.groupId = moduleIdentifier.split(":", 2)[0];
         this.excludedModules = new LinkedHashSet<>(excludedModules);
         this.log = log;
+        Set<Path> inputs = new LinkedHashSet<>();
+        if (resources != null) {
+            resources.stream().filter(path -> metadataOwner(path) >= 0).forEach(inputs::add);
+        } else {
+            try (var paths = Files.walk(projectRootDirectory)) {
+                paths.filter(Files::isRegularFile).filter(this::isSourceNativeImageResource)
+                        .filter(path -> !shouldExcludeModule(path)).filter(path -> metadataOwner(path) >= 0).sorted()
+                        .forEach(inputs::add);
+            }
+        }
+        for (Resource resource : local) {
+            collectLocal(resource, inputs);
+        }
+        this.resources = List.copyOf(inputs);
     }
 
     /**
-     * Executes the complete configuration consolidation workflow.
+     * Reads authored resources without feeding a previous aggregate back into the next build. Maven includes and
+     * excludes apply before a file can contribute to the group index.
      *
-     * @param targetVersion the target version to process, or null to process all versions
-     * @throws IOException if file operations fail
+     * @param resource one configured resource root
+     * @param inputs   ordered input paths shared with dependency discovery
+     * @throws IOException if a transformed input cannot be reproduced from its source
+     */
+    private void collectLocal(Resource resource, Set<Path> inputs) throws IOException {
+        Path root = Path.of(resource.getDirectory()).toAbsolutePath().normalize();
+        Path group = root.resolve("META-INF/native-image").resolve(groupId);
+        if (!Files.isDirectory(group))
+            return;
+        DirectoryScanner scanner = new DirectoryScanner();
+        scanner.setBasedir(root.toFile());
+        if (!resource.getIncludes().isEmpty())
+            scanner.setIncludes(resource.getIncludes().toArray(String[]::new));
+        scanner.setExcludes(resource.getExcludes().toArray(String[]::new));
+        scanner.addDefaultExcludes();
+        scanner.scan();
+        for (String name : new TreeSet<>(Arrays.asList(scanner.getIncludedFiles()))) {
+            Path file = root.resolve(name);
+            if (!file.startsWith(group))
+                continue;
+            if (resource.isFiltering() || resource.getTargetPath() != null && !resource.getTargetPath().isBlank()) {
+                throw new IOException("Cannot merge filtered or relocated Native Image resource " + file);
+            }
+            inputs.add(file);
+        }
+    }
+
+    /**
+     * Consolidates each owner at the baseline it declares for the requested release. Only versions tested by every
+     * selected owner may appear in the aggregate index.
+     *
+     * @param targetVersion project version, or null to retain all unindexed legacy directories
+     * @throws IOException if an owner is ambiguous, unsupported or unreadable
      */
     void execute(String targetVersion) throws IOException {
-        Set<String> allVersions = discoverAvailableVersions();
-        log.info("Discovered versions: " + String.join(", ", allVersions));
-
-        Set<String> sourceVersions = determineVersionsToProcess(allVersions, targetVersion);
-        Set<String> outputVersions = new LinkedHashSet<>();
-        boolean includeUnversionedTargetMetadata = targetVersion != null;
-
-        for (String sourceVersion : sourceVersions) {
-            String outputVersion = sourceVersion;
-            log.info("=== Processing metadata version " + sourceVersion + " as " + outputVersion + " ===");
-            processVersion(sourceVersion, outputVersion, includeUnversionedTargetMetadata);
-            outputVersions.add(outputVersion);
+        Map<Path, List<Path>> owners = new LinkedHashMap<>();
+        for (Path path : resources) {
+            Path parent = path.getParent();
+            Path owner = metadataVersion(path).isPresent() ? parent.getParent() : parent;
+            owners.computeIfAbsent(owner, ignored -> new ArrayList<>()).add(path);
         }
-
-        generateTopIndex(outputVersions);
-    }
-
-    /**
-     * Discovers all available versions by scanning for version directories across all modules.
-     *
-     * @return a sorted set of version strings (highest version first)
-     * @throws IOException if file system access fails
-     */
-    private Set<String> discoverAvailableVersions() throws IOException {
+        if (owners.isEmpty())
+            return;
+        String target = targetVersion == null ? null : targetVersion.replaceFirst("[-+].*$", "");
+        if (target != null)
+            checkVersion(target);
+        int[] targetLine = majorMinor(target);
+        List<Path> selected = new ArrayList<>();
         Set<String> versions = new LinkedHashSet<>();
-        Path projectRoot = projectRootDirectory;
-
-        try (java.util.stream.Stream<Path> paths = Files.walk(projectRoot)) {
-            paths.filter(Files::isRegularFile).filter(this::isNativeImageConfigurationFile)
-                    .map(this::metadataVersion).flatMap(Optional::stream).forEach(versions::add);
-        }
-
-        return versions.stream().sorted(this::compareVersionsDescending).collect(Collectors.toCollection(LinkedHashSet::new));
-    }
-
-    /**
-     * Processes a specific version by consolidating all configuration files for that version.
-     *
-     * @param sourceVersion                    the metadata version to read
-     * @param outputVersion                    the metadata baseline directory to write
-     * @param includeUnversionedTargetMetadata whether direct project metadata should be processed as this version
-     * @throws IOException if file operations fail
-     */
-    private void processVersion(
-            String sourceVersion, String outputVersion, boolean includeUnversionedTargetMetadata) throws IOException {
-        Path outputPath = outputBaseDirectory.resolve(outputVersion);
-        Files.createDirectories(outputPath);
-
-        log.info("Consolidating native-image configurations from version " + sourceVersion + " into "
-                + outputVersion + "...");
-
-        Set<String> configurationTypes =
-                discoverConfigurationFileTypes(sourceVersion, includeUnversionedTargetMetadata);
-        log.info("Discovered configuration types: " + String.join(", ", configurationTypes));
-
-        for (String configType : configurationTypes) {
-            List<Path> configFiles =
-                    locateConfigurationFiles(sourceVersion, configType, includeUnversionedTargetMetadata);
-
-            if (configFiles.isEmpty()) {
-                log.info("No " + configType + " files discovered");
+        Set<String> tested = null;
+        Set<String> packages = new TreeSet<>();
+        Set<String> selectors = new TreeSet<>();
+        for (var owner : owners.entrySet()) {
+            Path index = owner.getKey().resolve("index.json");
+            Map<String, List<Path>> directories = new LinkedHashMap<>();
+            for (Path path : owner.getValue()) {
+                if (isSupportedNativeImageConfigurationFile(path)) {
+                    String base = metadataVersion(path).orElse("");
+                    directories.computeIfAbsent(base, ignored -> new ArrayList<>()).add(path);
+                }
+            }
+            if (!owner.getValue().contains(index)) {
+                selected.addAll(directories.getOrDefault("", List.of()));
+                directories.remove("");
+                if (target == null) {
+                    versions.addAll(directories.keySet());
+                    continue;
+                }
+                if (directories.isEmpty())
+                    continue;
+                if (directories.values().stream().flatMap(Collection::stream).anyMatch(
+                        path -> Set.of(REACHABILITY_METADATA_CONFIG, NATIVE_IMAGE_PROPERTIES_CONFIG)
+                                .contains(path.getFileName().toString()))) {
+                    throw new IOException("Missing metadata index " + index);
+                }
+                String base = directories.keySet().stream()
+                        .filter(v -> hasSameMajorMinor(v, targetLine) && compareVersions(v, target) <= 0)
+                        .max(this::compareVersions)
+                        .orElseThrow(() -> new IOException("No compatible metadata in " + owner.getKey()));
+                selected.addAll(directories.get(base));
+                versions.add(base);
                 continue;
             }
-
-            String consolidatedContent = consolidateConfigurationFiles(configFiles, configType);
-            Files.writeString(outputPath.resolve(configType), consolidatedContent);
-
-            log.info("Consolidated " + configFiles.size() + " " + configType + " files");
+            Baseline row = baseline(index, directories.keySet(), target);
+            for (var directory : directories.entrySet()) {
+                if (directory.getKey().equals(row.version())) {
+                    selected.addAll(directory.getValue());
+                    continue;
+                }
+                for (Path file : directory.getValue()) {
+                    String name = file.getFileName().toString();
+                    if (REACHABILITY_METADATA_CONFIG.equals(name) || NATIVE_IMAGE_PROPERTIES_CONFIG.equals(name)) {
+                        consolidateConfigurationFiles(List.of(file), name);
+                    }
+                }
+            }
+            versions.add(row.version());
+            if (tested == null)
+                tested = new TreeSet<>(row.tested());
+            else
+                tested.retainAll(row.tested());
+            packages.addAll(row.packages());
+            if (row.selector() != null)
+                selectors.add(row.selector());
         }
-
-        // Generate consolidation statistics
-        displayConsolidationStatistics(outputVersion, outputPath, configurationTypes);
+        if (target == null && tested == null) {
+            for (String base : versions) {
+                processVersion(
+                        base,
+                        resources.stream().filter(this::isSupportedNativeImageConfigurationFile)
+                                .filter(path -> metadataVersion(path).filter(base::equals).isPresent()).toList());
+            }
+            if (!versions.isEmpty())
+                generateTopIndex(
+                        versions.stream().max(this::compareVersions).orElseThrow(),
+                        versions,
+                        packages,
+                        selectors);
+            return;
+        }
+        if (selected.isEmpty())
+            return;
+        String output = versions.size() == 1 ? versions.iterator().next() : target;
+        if (output == null || !output.matches("[0-9]+(?:\\.[0-9]+)*")) {
+            throw new IOException("Missing or invalid output baseline " + output);
+        }
+        if (tested == null)
+            tested = Set.of(output);
+        if (!tested.contains(output))
+            throw new IOException("No shared tested metadata for " + output);
+        processVersion(output, selected);
+        generateTopIndex(output, tested, packages, selectors);
     }
 
     /**
-     * Discovers all configuration file types for a specific version.
+     * Selected index row and its explicitly tested releases.
      *
-     * @param version                          the version to scan for configuration files
-     * @param includeUnversionedTargetMetadata whether direct project metadata should be included
-     * @return a sorted set of configuration file names (alphabetical order)
-     * @throws IOException if file system access fails
+     * @author Kimi Liu
+     * @param version  directory name
+     * @param tested   releases claimed by this row
+     * @param packages decoded allowed packages
+     * @param selector decoded default selector, or null when absent
      */
-    private Set<String> discoverConfigurationFileTypes(String version, boolean includeUnversionedTargetMetadata)
-            throws IOException {
-        Set<String> configTypes = new LinkedHashSet<>();
-        Path projectRoot = projectRootDirectory;
-
-        try (java.util.stream.Stream<Path> paths = Files.walk(projectRoot)) {
-            paths.filter(Files::isRegularFile).filter(this::isSourceNativeImageResource)
-                    .filter(path -> matchesMetadataVersion(path, version, includeUnversionedTargetMetadata))
-                    .filter(path -> !shouldExcludeModule(path))
-                    .filter(this::isSupportedNativeImageConfigurationFile)
-                    .forEach(path -> configTypes.add(path.getFileName().toString()));
-        }
-
-        return configTypes.stream().sorted().collect(Collectors.toCollection(LinkedHashSet::new));
+    private record Baseline(String version, Set<String> tested, List<String> packages, String selector) {
     }
 
     /**
-     * Locates all configuration files of a specific type for a given version.
+     * Checks a complete coordinate before using its active row. Do not silently fall back to a newer or unrelated
+     * directory for a missing release.
      *
-     * @param version                          the version to search for
-     * @param configFileName                   the configuration file name to locate
-     * @param includeUnversionedTargetMetadata whether direct project metadata should be included
-     * @return a list of paths to the discovered configuration files
-     * @throws IOException if file system access fails
+     * @param index       owner index
+     * @param directories baselines that actually contain metadata
+     * @param target      requested numeric release
+     * @return the one current baseline
+     * @throws IOException if index and files disagree
      */
-    private List<Path> locateConfigurationFiles(
-            String version, String configFileName, boolean includeUnversionedTargetMetadata)
-            throws IOException {
-        List<Path> files = new ArrayList<>();
-        Path projectRoot = projectRootDirectory;
-
-        try (java.util.stream.Stream<Path> paths = Files.walk(projectRoot)) {
-            paths.filter(Files::isRegularFile).filter(this::isSourceNativeImageResource)
-                    .filter(path -> matchesMetadataVersion(path, version, includeUnversionedTargetMetadata))
-                    .filter(path -> path.getFileName().toString().equals(configFileName))
-                    .filter(path -> !shouldExcludeModule(path)).forEach(files::add);
+    private Baseline baseline(Path index, Set<String> directories, String target) throws IOException {
+        if (!(new Json(index).read() instanceof List<?> rows) || rows.isEmpty()) {
+            throw new IOException("Invalid metadata index " + index);
         }
-
-        return files;
+        Set<String> indexed = new HashSet<>();
+        Set<String> assigned = new HashSet<>();
+        Baseline current = null;
+        for (Object row : rows) {
+            if (!(row instanceof Map<?, ?> fields) || !(fields.get("metadata-version") instanceof String version)
+                    || fields.containsKey("latest") && !(fields.get("latest") instanceof Boolean)
+                    || fields.containsKey("override") && !(fields.get("override") instanceof Boolean)
+                    || fields.containsKey("default-for") && !text(fields.get("default-for"))
+                    || fields.containsKey("allowed-packages") && !strings(fields.get("allowed-packages"))
+                    || !strings(fields.get("tested-versions"))
+                    || fields.values().stream().anyMatch(
+                            value -> value instanceof Map || value instanceof List<?> list
+                                    && !list.stream().allMatch(String.class::isInstance))) {
+                throw new IOException("Invalid metadata index fields in " + index);
+            }
+            checkVersion(version);
+            Set<String> tested = new LinkedHashSet<>();
+            String previous = null;
+            for (Object item : (List<?>) fields.get("tested-versions")) {
+                String value = (String) item;
+                checkVersion(value);
+                if (!assigned.add(value) || previous != null && compareVersions(previous, value) >= 0) {
+                    throw new IOException("Duplicate or unordered tested version " + value + " in " + index);
+                }
+                tested.add(value);
+                previous = value;
+            }
+            if (!indexed.add(version) || !tested.contains(version)) {
+                throw new IOException("Invalid metadata baseline " + version + " in " + index);
+            }
+            if (rows.size() == 1 || Boolean.TRUE.equals(fields.get("latest"))) {
+                if (current != null)
+                    throw new IOException("Ambiguous latest metadata in " + index);
+                List<String> packages = fields.get("allowed-packages") instanceof List<?> names
+                        ? names.stream().map(String.class::cast).toList()
+                        : List.of();
+                current = new Baseline(version, tested, packages, (String) fields.get("default-for"));
+            }
+        }
+        if (!indexed.equals(directories) || current == null || target != null && !current.tested().contains(target)) {
+            throw new IOException("Incomplete or unsupported metadata for " + target + " in " + index);
+        }
+        return current;
     }
 
     /**
-     * Tests whether a path is a native-image JSON configuration file.
-     *
-     * @param path the path to evaluate
-     * @return true when the path is a native-image JSON configuration file
+     * Argument separators shared with the JavaScript audit, including Unicode spaces and the byte order mark.
      */
-    private boolean isNativeImageConfigurationFile(Path path) {
-        return isSourceNativeImageResource(path)
-                && isProjectGroupNativeImagePath(path)
-                && isSupportedNativeImageConfigurationFile(path)
-                && !shouldExcludeModule(path);
+    private static final String SPACE = "[\\s\\p{Z}\\uFEFF]";
+
+    /**
+     * String literals in a metadata index, including JSON escapes.
+     */
+    private static final String JSON_STRING = "\"(?:[^\"\\\\\\x00-\\x1F]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4}))*+\"";
+
+    /**
+     * Checks an identifier after decoding all JSON escapes.
+     *
+     * @param value candidate identifier
+     * @return whether the value contains non-whitespace text
+     */
+    private static boolean text(Object value) {
+        return value instanceof String name && !name.matches(SPACE + "*");
+    }
+
+    /**
+     * Checks a list of names, including an empty method signature.
+     *
+     * @param value candidate array
+     * @return whether every element is a nonblank string
+     */
+    private static boolean strings(Object value) {
+        return value instanceof List<?> list && list.stream().allMatch(NativeImageMerger::text);
+    }
+
+    /**
+     * Parses one complete index or registration document in the Maven plugin realm. Object names are decoded before
+     * duplicate detection. Registration slices preserve the input formatting unless a legacy property needs conversion.
+     *
+     * @author Kimi Liu
+     */
+    private static final class Json {
+
+        /**
+         * Matches a scalar beginning at the current cursor, excluding surrounding whitespace.
+         */
+        private static final Pattern SCALAR = Pattern
+                .compile(JSON_STRING + "|true|false|null|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?");
+
+        /**
+         * Validated JSON escape sequences.
+         */
+        private static final Pattern ESCAPE = Pattern.compile("\\\\(?:u([0-9a-fA-F]{4})|(.))");
+
+        /**
+         * Source used in diagnostics.
+         */
+        private final Path file;
+
+        /**
+         * UTF-8 input of the current document.
+         */
+        private final String input;
+
+        /**
+         * Original registration text indexed by object identity.
+         */
+        private final Map<Object, String> original = new IdentityHashMap<>();
+
+        /**
+         * First unconsumed character.
+         */
+        private int cursor;
+
+        /**
+         * Opens a single document.
+         *
+         * @param file source path
+         * @throws IOException if reading or UTF-8 decoding fails
+         */
+        private Json(Path file) throws IOException {
+            this.file = file;
+            input = Files.readString(file);
+        }
+
+        /**
+         * Parses the root and rejects trailing content.
+         *
+         * @return decoded document
+         * @throws IOException if the input is malformed
+         */
+        private Object read() throws IOException {
+            Object result = value(0);
+            if (next() != -1)
+                throw invalid();
+            return result;
+        }
+
+        /**
+         * Advances past JSON whitespace only.
+         *
+         * @return the next character or -1 at end of input
+         */
+        private int next() {
+            while (cursor < input.length() && " \r\n\t".indexOf(input.charAt(cursor)) >= 0)
+                cursor++;
+            return cursor < input.length() ? input.charAt(cursor) : -1;
+        }
+
+        /**
+         * Consumes an optional delimiter.
+         *
+         * @param delimiter expected character
+         * @return whether the delimiter was consumed
+         */
+        private boolean take(char delimiter) {
+            if (next() != delimiter)
+                return false;
+            cursor++;
+            return true;
+        }
+
+        /**
+         * Reads a bounded JSON value and rejects duplicate decoded keys at every depth.
+         *
+         * @param depth current nesting depth
+         * @return decoded scalar, array or insertion-ordered object
+         * @throws IOException if a token or delimiter is invalid
+         */
+        private Object value(int depth) throws IOException {
+            if (depth > 128 || next() < 0)
+                throw invalid();
+            int start = cursor;
+            if (take('{')) {
+                Map<String, Object> fields = new LinkedHashMap<>();
+                if (!take('}')) {
+                    do {
+                        if (next() != '"')
+                            throw invalid();
+                        String key = (String) value(depth + 1);
+                        if (fields.containsKey(key) || !take(':'))
+                            throw invalid();
+                        fields.put(key, value(depth + 1));
+                    } while (take(','));
+                    if (!take('}'))
+                        throw invalid();
+                }
+                if (depth == 2 || depth == 3)
+                    original.put(fields, input.substring(start, cursor));
+                return fields;
+            }
+            if (take('[')) {
+                List<Object> array = new ArrayList<>();
+                if (!take(']')) {
+                    do {
+                        array.add(value(depth + 1));
+                    } while (take(','));
+                    if (!take(']'))
+                        throw invalid();
+                }
+                return array;
+            }
+            Matcher token = SCALAR.matcher(input).region(cursor, input.length());
+            if (!token.lookingAt())
+                throw invalid();
+            cursor = token.end();
+            String literal = token.group();
+            return switch (literal.charAt(0)) {
+                case '"' -> ESCAPE.matcher(literal.substring(1, literal.length() - 1)).replaceAll(match -> {
+                    char ch = match.group(1) == null ? "\"\\/\b\f\n\r\t".charAt("\"\\/bfnrt".indexOf(match.group(2)))
+                            : (char) Integer.parseInt(match.group(1), 16);
+                    return Matcher.quoteReplacement(String.valueOf(ch));
+                });
+                case 't', 'f' -> Boolean.valueOf(literal);
+                case 'n' -> null;
+                default -> new BigDecimal(literal);
+            };
+        }
+
+        /**
+         * Identifies the failing input without logging its contents.
+         *
+         * @return failure with the source offset
+         */
+        private IOException invalid() {
+            return new IOException("Invalid JSON in " + file + " at character " + cursor);
+        }
+
+        /**
+         * Encodes decoded strings, including regex backslashes and control characters.
+         *
+         * @param value string to include in the generated index
+         * @return escaped JSON string content without surrounding quotes
+         */
+        private static String escape(String value) {
+            StringBuilder result = new StringBuilder();
+            for (char ch : value.toCharArray()) {
+                if (ch < 32 || Character.isSurrogate(ch))
+                    result.append(String.format("\\u%04x", (int) ch));
+                else {
+                    if (ch == '"' || ch == '\\')
+                        result.append('\\');
+                    result.append(ch);
+                }
+            }
+            return result.toString();
+        }
+
+    }
+
+    /**
+     * Writes configurations grouped by file type in stable input order.
+     *
+     * @param outputVersion aggregate baseline directory
+     * @param selected      configuration files from active baselines
+     * @throws IOException when metadata cannot be read or written
+     */
+    private void processVersion(String outputVersion, List<Path> selected) throws IOException {
+        Path outputPath = outputBaseDirectory.resolve(outputVersion);
+        Files.createDirectories(outputPath);
+        Map<String, List<Path>> configurations = selected.stream().collect(
+                Collectors.groupingBy(path -> path.getFileName().toString(), TreeMap::new, Collectors.toList()));
+        for (var entry : configurations.entrySet()) {
+            String type = entry.getKey();
+            Files.writeString(outputPath.resolve(type), consolidateConfigurationFiles(entry.getValue(), type));
+            log.info("Consolidated " + entry.getValue().size() + " " + type + " files");
+        }
+        displayConsolidationStatistics(outputVersion, outputPath, configurations.keySet());
     }
 
     /**
@@ -320,61 +591,32 @@ final class NativeImageMerger {
     }
 
     /**
-     * Tests whether a native-image file belongs to the requested metadata version.
+     * Locates the owning module under the innermost complete Native Image resource root. Directory inputs and ZIP
+     * entries use their own file system's path segments.
      *
-     * @param path                             the path to evaluate
-     * @param version                          the metadata version being processed
-     * @param includeUnversionedTargetMetadata whether direct project metadata should be included
-     * @return true when the path should be included for the requested version
+     * @param path resource file in an input directory or archive
+     * @return index of the artifact identifier, or a negative value for a foreign or incomplete path
      */
-    private boolean matchesMetadataVersion(Path path, String version, boolean includeUnversionedTargetMetadata) {
-        if (!isProjectGroupNativeImagePath(path)) {
-            return false;
-        }
-        Optional<String> pathVersion = metadataVersion(path);
-        if (pathVersion.isPresent()) {
-            return pathVersion.get().equals(version);
-        }
-        return includeUnversionedTargetMetadata && isNativeImageConfigurationFile(path);
-    }
-
-    /**
-     * Tests whether a native-image path belongs to this project group.
-     *
-     * @param path the path to evaluate
-     * @return true when the path is under {@code META-INF/native-image/<groupId>/...}
-     */
-    private boolean isProjectGroupNativeImagePath(Path path) {
-        Path normalized = path.toAbsolutePath().normalize();
-        for (int i = 0; i < normalized.getNameCount(); i++) {
-            if (!"native-image".equals(normalized.getName(i).toString())) {
-                continue;
+    private int metadataOwner(Path path) {
+        for (int i = path.getNameCount() - 5; i >= 0; i--) {
+            if ("META-INF".equals(path.getName(i).toString())
+                    && "native-image".equals(path.getName(i + 1).toString())) {
+                return groupId.equals(path.getName(i + 2).toString()) ? i + 3 : -1;
             }
-            int groupIndex = i + 1;
-            return groupIndex < normalized.getNameCount()
-                    && groupId.equals(normalized.getName(groupIndex).toString());
         }
-        return false;
+        return -1;
     }
 
     /**
-     * Extracts the metadata version segment from a native-image path.
+     * Extracts the baseline directory from a project resource.
      *
-     * @param path the native-image configuration path
-     * @return the metadata version segment, or empty when the file is placed directly under the module metadata path
+     * @param path resource file selected for this group
+     * @return the version segment, or empty for a file directly under its owner
      */
     private Optional<String> metadataVersion(Path path) {
-        Path normalized = path.toAbsolutePath().normalize();
-        for (int i = 0; i < normalized.getNameCount(); i++) {
-            if (!"native-image".equals(normalized.getName(i).toString())) {
-                continue;
-            }
-            int versionIndex = i + 3;
-            if (versionIndex < normalized.getNameCount() - 1) {
-                return Optional.of(normalized.getName(versionIndex).toString());
-            }
-        }
-        return Optional.empty();
+        int owner = metadataOwner(path);
+        return owner >= 0 && owner + 2 < path.getNameCount() ? Optional.of(path.getName(owner + 1).toString())
+                : Optional.empty();
     }
 
     /**
@@ -416,46 +658,151 @@ final class NativeImageMerger {
     }
 
     /**
-     * Consolidates native-image.properties files by merging and de-duplicating Args entries.
+     * Merges native properties without discarding JVM arguments or moving options across experimental scopes. The same
+     * scalar may be repeated with the same value.
      *
-     * @param files list of native-image.properties files to consolidate
-     * @return consolidated native-image.properties content
+     * @param files properties from active metadata baselines, in dependency order
+     * @return stable Java properties text without a generated timestamp
      */
     private String consolidateNativeImagePropertiesConfigurations(List<Path> files) {
-        Set<String> args = new LinkedHashSet<>();
-
+        Map<String, String> scalars = new TreeMap<>();
+        Map<String, List<String>> values = new TreeMap<>();
         for (Path file : files) {
+            Properties properties;
             try {
-                Properties properties = new Properties();
-                properties.load(new StringReader(Files.readString(file)));
-                String value = properties.getProperty("Args");
-                if (value == null || value.isBlank()) {
-                    continue;
+                String text = Files.readString(file);
+                String last = text.replaceFirst(SPACE + "+\\z", "");
+                if ((last.length() - last.replaceFirst("\\\\+$", "").length()) % 2 != 0) {
+                    throw new IllegalArgumentException("Incomplete continuation in " + file);
                 }
-                for (String arg : value.strip().split("\\s+")) {
-                    if (!arg.isBlank()) {
-                        args.add(arg);
+                properties = ArchiveVerifier.properties(new StringReader(text), file.toString());
+            } catch (IOException e) {
+                throw new UncheckedIOException("Cannot read metadata " + file, e);
+            }
+            for (String key : properties.stringPropertyNames()) {
+                String value = properties.getProperty(key).replaceAll("^" + SPACE + "+|" + SPACE + "+\\z", "");
+                if (value.isEmpty())
+                    throw new IllegalArgumentException("Empty " + key + " in " + file);
+                if (key.isEmpty())
+                    throw new IllegalArgumentException("Empty property name in " + file);
+                for (String reserved : List.of("Args", "JavaArgs", "ImageName")) {
+                    if (reserved.equalsIgnoreCase(key) && !reserved.equals(key)) {
+                        throw new IllegalArgumentException("Expected " + reserved + " in " + file);
                     }
                 }
-            } catch (IOException e) {
-                log.warn("Warning: Could not process " + file + ": " + e.getMessage());
+                if (key.equals("Args") || key.equals("JavaArgs")) {
+                    boolean unlocked = false;
+                    for (String word : value.split(SPACE + "+")) {
+                        if (key.equals("Args") && word.matches("-H:[+-]UnlockExperimentalVMOptions")) {
+                            if (unlocked == word.startsWith("-H:+")) {
+                                throw new IllegalArgumentException("Unbalanced " + word + " in " + file);
+                            }
+                            unlocked = !unlocked;
+                        } else {
+                            option(scalars, word, key.equals("JavaArgs"));
+                        }
+                        values.computeIfAbsent(key, ignored -> new ArrayList<>()).add(word);
+                    }
+                    if (unlocked)
+                        throw new IllegalArgumentException("Unclosed experimental option scope in " + file);
+                } else {
+                    if (key.equals("-H") || key.equals("-R") || !key.equals("ImageName") && ("=" + key + "=" + value)
+                            .matches("(?s).*(?:" + SPACE + "|[:=])(?:-H:|-R:|--(?!" + SPACE + ").).*")) {
+                        throw new IllegalArgumentException("Unexpected native options in " + key);
+                    }
+                    if (key.equals("ImageName") && value.matches("(?s).*" + SPACE + ".*")) {
+                        throw new IllegalArgumentException("Invalid ImageName in " + file);
+                    }
+                    scalar(scalars, key.equals("ImageName") ? "-H:Name" : "property:" + key, value);
+                    values.put(key, List.of(value));
+                }
             }
         }
+        StringBuilder output = new StringBuilder();
+        values.forEach(
+                (key, words) -> output.append(escapeProperty(key, true)).append(" = ").append(
+                        words.stream().map(word -> escapeProperty(word, false)).collect(Collectors.joining(" \\\n  ")))
+                        .append('\n'));
+        return output.toString();
+    }
 
-        if (args.isEmpty()) {
-            return "";
+    /**
+     * Encodes one decoded property without the timestamp emitted by Properties.store.
+     *
+     * @param text property name or value
+     * @param key  whether separators and comment markers must be escaped
+     * @return text that round-trips through the properties reader
+     */
+    private String escapeProperty(String text, boolean key) {
+        StringBuilder result = new StringBuilder();
+        for (char ch : text.toCharArray()) {
+            if (ch == '\\' || key && " :=#!".indexOf(ch) >= 0)
+                result.append('\\');
+            if (ch < 32 || Character.isSurrogate(ch))
+                result.append(String.format("\\u%04x", (int) ch));
+            else
+                result.append(ch);
         }
+        return result.toString();
+    }
 
-        StringBuilder builder = new StringBuilder("Args = ");
-        int index = 0;
-        for (String arg : args) {
-            if (index > 0) {
-                builder.append(" \\\n  ");
+    /**
+     * Compares scalar options across files and forwarding syntax. Repeatable compiler directives and feature
+     * declarations keep their original order.
+     *
+     * @param seen scalar values already applied
+     * @param word decoded argument
+     * @param jvm  whether the argument was declared in JavaArgs
+     */
+    private void option(Map<String, String> seen, String word, boolean jvm) {
+        if (jvm || word.startsWith("-J")) {
+            String arg = jvm ? word : word.substring(2);
+            if (arg.isEmpty())
+                throw new IllegalArgumentException("Missing forwarded JVM argument");
+            if (arg.matches("-XX:(CompileCommand|StartFlightRecording)=.*"))
+                return;
+            Matcher key = Pattern.compile("^(-Xm[sx]|-Xss|-D[^=]+|-XX:[+-]?[^=]+)").matcher(arg);
+            if (key.find())
+                scalar(seen, "jvm:" + key.group().replaceFirst("^-XX:[+-]", "-XX:"), arg);
+        } else if (word.matches("-[HR]:[+-].+")) {
+            scalar(seen, word.substring(0, 3) + word.substring(4), word.substring(3, 4));
+        } else if (word.matches("-O([0-9]+|[bsz])")) {
+            scalar(seen, "-H:Optimize", word.substring(2));
+        } else if (word.matches("-D[^=].*")) {
+            scalar(seen, word.split("=", 2)[0], word);
+        } else {
+            String[] parts = word.split("=", 2);
+            if (parts[0].matches(
+                    "-H:(Name|Class|Path|Optimize|CCompilerPath|NumberOfThreads)"
+                            + "|--(target|libc|gc|march|parallelism)")
+                    && parts.length == 2) {
+                scalar(seen, parts[0], parts[1]);
+            } else if (word.startsWith("--initialize-at-") || parts[0].equals("--features")) {
+                if (parts.length != 2 || !parts[0].matches("--(initialize-at-(build|run)-time|features)")) {
+                    throw new IllegalArgumentException("Invalid native option " + word);
+                }
+                for (String item : parts[1].split(",", -1)) {
+                    if (item.isEmpty() || item.contains("="))
+                        throw new IllegalArgumentException("Invalid " + word);
+                    if (!parts[0].equals("--features"))
+                        scalar(seen, "init:" + item, parts[0]);
+                }
             }
-            builder.append(arg);
-            index++;
         }
-        return builder.toString();
+    }
+
+    /**
+     * Records one non-repeatable option and rejects incompatible assignments.
+     *
+     * @param seen  values by semantic option name
+     * @param key   normalized option name
+     * @param value effective value
+     */
+    private void scalar(Map<String, String> seen, String key, String value) {
+        String previous = seen.putIfAbsent(key, value);
+        if (value.isEmpty() || previous != null && !previous.equals(value)) {
+            throw new IllegalArgumentException("Invalid or conflicting native option " + key);
+        }
     }
 
     /**
@@ -474,153 +821,246 @@ final class NativeImageMerger {
 
         for (Path file : files) {
             try {
-                String content = Files.readString(file).trim();
-                if (content.isEmpty()) {
-                    continue;
+                Json json = new Json(file);
+                if (!(json.read() instanceof Map<?, ?> document))
+                    throw json.invalid();
+                for (var entry : document.entrySet()) {
+                    String section = (String) entry.getKey();
+                    if ("comment".equals(section) && entry.getValue() instanceof String)
+                        continue;
+                    if ("foreign".equals(section) && entry.getValue() instanceof Map<?, ?> calls) {
+                        for (var call : calls.entrySet()) {
+                            if (!FOREIGN_SECTIONS.contains(call.getKey()))
+                                throw json.invalid();
+                            mergeRows(json, (String) call.getKey(), call.getValue(), metadata);
+                        }
+                    } else if (REACHABILITY_ARRAY_SECTIONS.contains(section)
+                            || REACHABILITY_SERIALIZATION_SECTION.equals(section) || "jni".equals(section)) {
+                        mergeRows(json, section, entry.getValue(), metadata);
+                    } else {
+                        throw json.invalid();
+                    }
                 }
-                mergeReachabilityArraySections(content, metadata);
-                mergeSerializationReachabilitySection(content, metadata);
-                mergeJniReachabilitySection(content, metadata);
-                mergeForeignReachabilitySection(content, metadata);
             } catch (IOException e) {
-                log.warn("Warning: Could not process " + file + ": " + e.getMessage());
+                throw new UncheckedIOException("Cannot read metadata " + file, e);
             }
         }
-
         return formatReachabilityMetadata(metadata);
     }
 
     /**
-     * Merges direct top-level array sections from a reachability metadata object.
-     *
-     * @param content  reachability metadata content
-     * @param metadata target metadata accumulator
+     * Boolean capabilities accepted on a unified reflection registration.
      */
-    private void mergeReachabilityArraySections(String content, ReachabilityMetadata metadata) {
-        for (String section : REACHABILITY_ARRAY_SECTIONS) {
-            String arrayContent = extractNamedArrayContent(content, section);
-            if (arrayContent == null || arrayContent.isEmpty()) {
+    private static final Set<String> CLASS_FLAGS = Set.of(
+            "unsafeAllocated",
+            "serializable",
+            "jniAccessible",
+            "queryAllDeclaredMethods",
+            "queryAllPublicMethods",
+            "queryAllDeclaredConstructors",
+            "queryAllPublicConstructors",
+            "allDeclaredConstructors",
+            "allPublicConstructors",
+            "allDeclaredFields",
+            "allPublicFields",
+            "allDeclaredMethods",
+            "allPublicMethods",
+            "allDeclaredClasses",
+            "allPublicClasses",
+            "allRecordComponents",
+            "allPermittedSubclasses",
+            "allNestMembers",
+            "allSigners");
+
+    /**
+     * Member lists have set semantics. Parameters, lambda interfaces and proxy interfaces retain their order.
+     */
+    private static final Set<String> MEMBERS = Set.of("fields", "methods", "queriedMethods");
+
+    /**
+     * Checks signatures before a member list is used as an unordered registration key.
+     *
+     * @param json   source document
+     * @param fields normalized registration
+     * @throws IOException if a member, flag or signature is invalid
+     */
+    private void validateMembers(Json json, Map<Object, Object> fields) throws IOException {
+        for (var entry : fields.entrySet()) {
+            Object key = entry.getKey();
+            if (Set.of("type", "condition", "reason").contains(key))
+                continue;
+            if (CLASS_FLAGS.contains(key)) {
+                if (!(entry.getValue() instanceof Boolean))
+                    throw json.invalid();
                 continue;
             }
-            for (String object : extractJsonObjects(arrayContent)) {
-                metadata.add(section, normalizeReachabilityMetadataObject(object));
+            if (!MEMBERS.contains(key) || !(entry.getValue() instanceof List<?> members))
+                throw json.invalid();
+            boolean field = "fields".equals(key);
+            var signatures = new HashSet<Object>();
+            for (Object item : members) {
+                if (!(item instanceof Map<?, ?> member) || !text(member.get("name")))
+                    throw json.invalid();
+                String name = (String) member.get("name");
+                if (field) {
+                    if (!signatures.add(name))
+                        throw json.invalid();
+                } else if (!strings(member.get("parameterTypes")) || name.matches("(?s).*[.;\\[/].*")
+                        || !signatures.add(List.of(name, member.get("parameterTypes")))) {
+                    throw json.invalid();
+                }
+                for (var property : member.entrySet()) {
+                    Object attribute = property.getKey();
+                    if ("name".equals(attribute) || !field && "parameterTypes".equals(attribute))
+                        continue;
+                    if (!(property.getValue() instanceof Boolean) || !("jniAccessible".equals(attribute)
+                            || field && ("allowWrite".equals(attribute) || "allowUnsafeAccess".equals(attribute)))) {
+                        throw json.invalid();
+                    }
+                }
             }
         }
     }
 
     /**
-     * Merges legacy top-level serialization entries into GraalVM 25 reflection metadata.
+     * Checks the wildcard grammar shared with the aggregate resource matcher.
      *
-     * @param content  reachability metadata content
-     * @param metadata target metadata accumulator
+     * @param glob nonblank resource path
+     * @return whether each recursive wildcard occupies one complete, nonadjacent segment
      */
-    private void mergeSerializationReachabilitySection(String content, ReachabilityMetadata metadata) {
-        String arrayContent = extractNamedArrayContent(content, REACHABILITY_SERIALIZATION_SECTION);
-        if (arrayContent == null || arrayContent.isEmpty()) {
-            return;
+    private boolean validGlob(String glob) {
+        boolean recursive = false;
+        for (String part : glob.split("/", -1)) {
+            if (part.isEmpty() || recursive && part.equals("**"))
+                return false;
+            recursive = part.equals("**");
+            if (!recursive && part.replace("\\*", "x").contains("**"))
+                return false;
         }
-        for (String object : extractJsonObjects(arrayContent)) {
-            metadata.add("reflection", normalizeSerializationReachabilityMetadataObject(object));
-        }
+        return true;
     }
 
     /**
-     * Merges the accepted {@code jni} section into {@code reflection} entries marked as JNI-accessible.
+     * Checks the linker options supported by a foreign call direction.
      *
-     * @param content  reachability metadata content
-     * @param metadata target metadata accumulator
+     * @param section call direction
+     * @param row     registration with a validated parameter list for downcalls
+     * @return whether the option structure and argument bounds are valid
      */
-    private void mergeJniReachabilitySection(String content, ReachabilityMetadata metadata) {
-        String arrayContent = extractNamedArrayContent(content, "jni");
-        if (arrayContent == null || arrayContent.isEmpty()) {
-            return;
+    private boolean validOptions(String section, Map<?, ?> row) {
+        if (!row.containsKey("options"))
+            return true;
+        if (!(row.get("options") instanceof Map<?, ?> options))
+            return false;
+        for (var option : options.entrySet()) {
+            if (!"downcalls".equals(section))
+                return false;
+            Object value = option.getValue();
+            boolean valid = switch ((String) option.getKey()) {
+                case "captureCallState" -> value instanceof Boolean;
+                case "critical" -> value instanceof Map<?, ?> flags
+                        && (flags.isEmpty() || flags.size() == 1 && flags.get("allowHeapAccess") instanceof Boolean);
+                case "firstVariadicArg" -> value instanceof BigDecimal index && index.signum() >= 0
+                        && index.stripTrailingZeros().scale() <= 0
+                        && index.compareTo(BigDecimal.valueOf(((List<?>) row.get("parameterTypes")).size())) <= 0;
+                default -> false;
+            };
+            if (!valid)
+                return false;
         }
-        for (String object : extractJsonObjects(arrayContent)) {
-            metadata.add("reflection", normalizeJniReachabilityMetadataObject(object));
-        }
+        return true;
     }
 
     /**
-     * Merges the nested {@code foreign} reachability metadata object.
+     * Validates each registration before merging. Legacy names are converted only at their declared locations, so
+     * descriptions and string values retain their original meaning.
      *
-     * @param content  reachability metadata content
-     * @param metadata target metadata accumulator
+     * @param json     source document
+     * @param section  registration category or foreign call direction
+     * @param rows     decoded registration array
+     * @param metadata destination accumulator
+     * @throws IOException if a registration is incomplete or ambiguous
      */
-    private void mergeForeignReachabilitySection(String content, ReachabilityMetadata metadata) {
-        String foreignContent = extractNamedObjectContent(content, "foreign");
-        if (foreignContent == null || foreignContent.isEmpty()) {
-            return;
-        }
-        for (String section : FOREIGN_SECTIONS) {
-            String arrayContent = extractNamedArrayContent(foreignContent, section);
-            if (arrayContent == null || arrayContent.isEmpty()) {
-                continue;
+    private void mergeRows(Json json, String section, Object rows, ReachabilityMetadata metadata) throws IOException {
+        if (!(rows instanceof List<?> registrations))
+            throw json.invalid();
+        for (Object item : registrations) {
+            if (!(item instanceof Map<?, ?> row))
+                throw json.invalid();
+            Map<Object, Object> fields = new LinkedHashMap<>(row);
+            Object reason = row.get("reason");
+            if (row.containsKey("reason") && !(reason instanceof String)
+                    && !(reason instanceof List<?> reasons && reasons.stream().allMatch(String.class::isInstance))) {
+                throw json.invalid();
             }
-            for (String object : extractJsonObjects(arrayContent)) {
-                metadata.addForeign(section, normalizeReachabilityMetadataObject(object));
+            if (row.containsKey("condition")) {
+                if (!(row.get("condition") instanceof Map<?, ?> condition) || condition.size() != 1
+                        || !(text(condition.get("typeReached")) || text(condition.get("typeReachable")))) {
+                    throw json.invalid();
+                }
+                if (condition.containsKey("typeReachable")) {
+                    fields.put("condition", Map.of("typeReached", condition.get("typeReachable")));
+                }
             }
+            boolean foreign = FOREIGN_SECTIONS.contains(section);
+            if (foreign) {
+                boolean direct = section.equals("directUpcalls");
+                if (!Set.of("reason", "condition", "parameterTypes", "returnType", "options", "class", "method")
+                        .containsAll(row.keySet()) || !direct && (row.containsKey("class") || row.containsKey("method"))
+                        || direct && !(text(row.get("class")) && text(row.get("method")))
+                        || (!direct || row.containsKey("returnType")) && !text(row.get("returnType"))
+                        || (!direct || row.containsKey("parameterTypes")) && !strings(row.get("parameterTypes"))
+                        || !validOptions(section, row)) {
+                    throw json.invalid();
+                }
+            } else if ("resources".equals(section)) {
+                boolean bundle = row.containsKey("bundle");
+                if (!Set.of("glob", "bundle", "condition", "locales", "module", "reason").containsAll(row.keySet())
+                        || bundle == row.containsKey("glob") || !text(row.get(bundle ? "bundle" : "glob"))
+                        || !bundle && !validGlob((String) row.get("glob"))
+                        || row.containsKey("module") && !text(row.get("module"))
+                        || row.containsKey("locales") && !(bundle && strings(row.get("locales"))))
+                    throw json.invalid();
+            } else {
+                if (!section.equals("reflection") && !fields.containsKey("type"))
+                    fields.put("type", fields.remove("name"));
+                Object type = fields.get("type");
+                if (!text(type) && !(type instanceof Map<?, ?> target && target.size() == 1
+                        && (strings(target.get("proxy")) && !((List<?>) target.get("proxy")).isEmpty()
+                                || target.get("lambda") instanceof Map<?, ?> lambda
+                                        && text(lambda.get("declaringClass")) && strings(lambda.get("interfaces")))))
+                    throw json.invalid();
+                if (fields.containsKey("jniAccessibleType")) {
+                    if (section.equals(REACHABILITY_SERIALIZATION_SECTION) || fields.containsKey("jniAccessible"))
+                        throw json.invalid();
+                    fields.put("jniAccessible", fields.remove("jniAccessibleType"));
+                }
+                validateMembers(json, fields);
+                if (section.equals("jni"))
+                    fields.put("jniAccessible", true);
+                if (section.equals(REACHABILITY_SERIALIZATION_SECTION))
+                    fields.put("serializable", true);
+            }
+            String object = fields.equals(row) ? json.original.get(row) : encode(fields);
+            metadata.add(foreign || section.equals("resources") ? section : "reflection", fields, object);
         }
     }
 
     /**
-     * Normalizes a reachability metadata object for GraalVM 25.
+     * Serializes a converted legacy entry while preserving nested arrays and escaped values.
      *
-     * @param object the metadata object
-     * @return normalized metadata object
+     * @param value decoded JSON value
+     * @return complete JSON literal
      */
-    private String normalizeReachabilityMetadataObject(String object) {
-        return object.strip()
-                .replace("\"typeReachable\"", "\"typeReached\"")
-                .replace("\"jniAccessibleType\"", "\"jniAccessible\"");
-    }
-
-    /**
-     * Normalizes a JNI metadata object and marks it as accessible through JNI.
-     *
-     * @param object the JNI metadata object
-     * @return reflection metadata object with {@code jniAccessible}
-     */
-    private String normalizeJniReachabilityMetadataObject(String object) {
-        String normalized = normalizeReachabilityMetadataObject(object);
-        if (normalized.contains("\"jniAccessible\"")) {
-            return normalized;
-        }
-        return appendBooleanProperty(normalized, "jniAccessible");
-    }
-
-    /**
-     * Normalizes a serialization metadata object and marks it as serializable through reflection metadata.
-     *
-     * @param object the serialization metadata object
-     * @return reflection metadata object with {@code serializable}
-     */
-    private String normalizeSerializationReachabilityMetadataObject(String object) {
-        String normalized = normalizeReachabilityMetadataObject(object);
-        if (!normalized.contains("\"type\"") && normalized.contains("\"name\"")) {
-            normalized = normalized.replaceFirst("\"name\"\\s*:", "\"type\":");
-        }
-        if (normalized.contains("\"serializable\"")) {
-            return normalized;
-        }
-        return appendBooleanProperty(normalized, "serializable");
-    }
-
-    /**
-     * Appends a boolean property to a JSON object.
-     *
-     * @param object       the JSON object
-     * @param propertyName the property name
-     * @return the JSON object with the boolean property appended
-     */
-    private String appendBooleanProperty(String object, String propertyName) {
-        int insertPosition = object.lastIndexOf('}');
-        if (insertPosition == -1) {
-            return object;
-        }
-        String prefix = object.substring(0, insertPosition).stripTrailing();
-        String suffix = object.substring(insertPosition);
-        String separator = prefix.endsWith("{") ? "\n" : ",\n";
-        return prefix + separator + "  \"" + propertyName + "\": true\n" + suffix;
+    private String encode(Object value) {
+        if (value instanceof String text)
+            return "\"" + Json.escape(text) + "\"";
+        if (value instanceof Map<?, ?> fields)
+            return fields.entrySet().stream().map(entry -> encode(entry.getKey()) + ":" + encode(entry.getValue()))
+                    .collect(Collectors.joining(",", "{", "}"));
+        if (value instanceof List<?> list)
+            return list.stream().map(this::encode).collect(Collectors.joining(",", "[", "]"));
+        return String.valueOf(value);
     }
 
     /**
@@ -679,7 +1119,7 @@ final class NativeImageMerger {
     private String formatForeignMetadata(ReachabilityMetadata metadata) {
         List<String> sections = new ArrayList<>();
         for (String section : FOREIGN_SECTIONS) {
-            List<String> entries = metadata.foreignEntries(section);
+            List<String> entries = metadata.entries(section);
             if (!entries.isEmpty()) {
                 sections.add(formatNamedJsonArray(section, entries, 4));
             }
@@ -692,7 +1132,7 @@ final class NativeImageMerger {
      * <p>
      * Serialization metadata generated by the native-image agent is an object with {@code types},
      * {@code lambdaCapturingTypes}, and {@code proxies} arrays. Treating each full file object as a generic array entry
-     * creates descriptors without a {@code name} attribute and makes GraalVM reject the final {@code bus-all} jar.
+     * creates descriptors without a {@code name} attribute and makes GraalVM reject the final aggregate JAR.
      * </p>
      *
      * @param files list of serialization configuration files to consolidate
@@ -718,7 +1158,7 @@ final class NativeImageMerger {
                     mergeSerializationArray(content, entries, processedKeys);
                 }
             } catch (IOException e) {
-                log.warn("Warning: Could not process " + file + ": " + e.getMessage());
+                throw new UncheckedIOException("Cannot read metadata " + file, e);
             }
         }
 
@@ -733,7 +1173,9 @@ final class NativeImageMerger {
      * @param processedKeys de-duplication keys keyed by section name
      */
     private void mergeSerializationObject(
-            String content, Map<String, List<String>> entries, Map<String, Set<String>> processedKeys) {
+            String content,
+            Map<String, List<String>> entries,
+            Map<String, Set<String>> processedKeys) {
         for (String section : SERIALIZATION_SECTIONS) {
             String arrayContent = extractNamedArrayContent(content, section);
             if (arrayContent != null) {
@@ -750,10 +1192,13 @@ final class NativeImageMerger {
      * @param processedKeys de-duplication keys keyed by section name
      */
     private void mergeSerializationArray(
-            String content, Map<String, List<String>> entries, Map<String, Set<String>> processedKeys) {
+            String content,
+            Map<String, List<String>> entries,
+            Map<String, Set<String>> processedKeys) {
         String arrayContent = content.substring(1, content.length() - 1).trim();
         for (String object : extractJsonObjects(arrayContent)) {
-            if (object.contains("\"types\"") || object.contains("\"lambdaCapturingTypes\"") || object.contains("\"proxies\"")) {
+            if (object.contains("\"types\"") || object.contains("\"lambdaCapturingTypes\"")
+                    || object.contains("\"proxies\"")) {
                 mergeSerializationObject(object, entries, processedKeys);
             } else if (object.contains("\"name\"")) {
                 addSerializationObject("types", object, entries, processedKeys);
@@ -816,7 +1261,10 @@ final class NativeImageMerger {
      * @param processedKeys de-duplication keys keyed by section name
      */
     private void addSerializationObjects(
-            String section, String arrayContent, Map<String, List<String>> entries, Map<String, Set<String>> processedKeys) {
+            String section,
+            String arrayContent,
+            Map<String, List<String>> entries,
+            Map<String, Set<String>> processedKeys) {
         if (arrayContent.isEmpty()) {
             return;
         }
@@ -834,12 +1282,15 @@ final class NativeImageMerger {
      * @param processedKeys de-duplication keys keyed by section name
      */
     private void addSerializationObject(
-            String section, String object, Map<String, List<String>> entries, Map<String, Set<String>> processedKeys) {
+            String section,
+            String object,
+            Map<String, List<String>> entries,
+            Map<String, Set<String>> processedKeys) {
         String trimmed = object.trim();
         if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
             return;
         }
-        String key = generateUniqueObjectKey(trimmed);
+        String key = normalizeJsonForComparison(trimmed);
         if (processedKeys.get(section).add(key)) {
             entries.get(section).add(trimmed);
         }
@@ -888,11 +1339,8 @@ final class NativeImageMerger {
      */
     private String indentJsonObject(String object, int spaces) {
         String prefix = " ".repeat(spaces);
-        return Arrays.stream(object.strip().split("\\R"))
-                .map(String::strip)
-                .filter(line -> !line.isEmpty())
-                .map(line -> prefix + line)
-                .collect(Collectors.joining("\n"));
+        return Arrays.stream(object.strip().split("\\R")).map(String::strip).filter(line -> !line.isEmpty())
+                .map(line -> prefix + line).collect(Collectors.joining("\n"));
     }
 
     /**
@@ -920,7 +1368,7 @@ final class NativeImageMerger {
                     for (String obj : objects) {
                         obj = obj.trim();
                         if (obj.startsWith("{") && obj.endsWith("}")) {
-                            String key = generateUniqueObjectKey(obj);
+                            String key = normalizeJsonForComparison(obj);
                             if (!processedKeys.contains(key)) {
                                 uniqueObjects.add(obj);
                                 processedKeys.add(key);
@@ -929,7 +1377,7 @@ final class NativeImageMerger {
                     }
                 }
             } catch (IOException e) {
-                log.warn("Warning: Could not process " + file + ": " + e.getMessage());
+                throw new UncheckedIOException("Cannot read metadata " + file, e);
             }
         }
 
@@ -945,6 +1393,7 @@ final class NativeImageMerger {
     private List<String> extractJsonObjects(String content) {
         List<String> objects = new ArrayList<>();
         StringBuilder currentObject = new StringBuilder();
+        boolean escaped = false;
         boolean inObject = false;
         int braceDepth = 0;
         boolean inString = false;
@@ -953,10 +1402,9 @@ final class NativeImageMerger {
         while (index < content.length()) {
             char character = content.charAt(index);
 
-            // Handle string boundary detection
-            if (character == '"' && (index == 0 || content.charAt(index - 1) != '\\')) {
+            if (character == '"' && !escaped)
                 inString = !inString;
-            }
+            escaped = character == '\\' && !escaped;
 
             // Detect object start
             if (character == '{' && !inString && !inObject) {
@@ -991,22 +1439,10 @@ final class NativeImageMerger {
     }
 
     /**
-     * Generates a unique key for a JSON object for deduplication purposes. Uses normalized JSON content to ensure
-     * consistent comparison.
-     *
-     * @param jsonStr the JSON object string
-     * @return a unique key string for the JSON object
-     */
-    private String generateUniqueObjectKey(String jsonStr) {
-        String normalizedJson = normalizeJsonForComparison(jsonStr);
-        return "hash:" + normalizedJson.hashCode();
-    }
-
-    /**
      * Normalizes JSON content for consistent comparison by removing formatting differences.
      *
      * @param jsonStr the JSON string to normalize
-     * @return normalized JSON string in lowercase
+     * @return normalized JSON preserving case-sensitive identifiers
      */
     private String normalizeJsonForComparison(String jsonStr) {
         StringBuilder normalized = new StringBuilder();
@@ -1044,7 +1480,7 @@ final class NativeImageMerger {
             }
         }
 
-        return normalized.toString().toLowerCase();
+        return normalized.toString();
     }
 
     /**
@@ -1070,52 +1506,6 @@ final class NativeImageMerger {
     }
 
     /**
-     * Determines which versions should be processed based on target version and available versions.
-     *
-     * @param allVersions   all discovered versions
-     * @param targetVersion specific target version, or null for all versions
-     * @return set of versions to process
-     */
-    private Set<String> determineVersionsToProcess(Set<String> allVersions, String targetVersion) {
-        if (targetVersion == null) {
-            return allVersions;
-        }
-        if (allVersions.contains(targetVersion)) {
-            return Set.of(targetVersion);
-        }
-        Optional<String> compatibleVersion = compatibleMetadataVersion(allVersions, targetVersion);
-        if (compatibleVersion.isPresent()) {
-            log.info("Version " + targetVersion + " not found, using compatible metadata version "
-                    + compatibleVersion.get());
-            return Set.of(compatibleVersion.get());
-        }
-        Optional<String> latestVersion = allVersions.stream().max(this::compareVersions);
-        if (latestVersion.isPresent()) {
-            log.info("Warning: Version " + targetVersion + " not found, using latest metadata version "
-                    + latestVersion.get());
-            return Set.of(latestVersion.get());
-        }
-        return Set.of();
-    }
-
-    /**
-     * Finds the latest metadata version sharing the target major and minor version.
-     *
-     * @param allVersions   all discovered metadata versions
-     * @param targetVersion the requested project version
-     * @return compatible metadata version, or empty when none matches
-     */
-    private Optional<String> compatibleMetadataVersion(Set<String> allVersions, String targetVersion) {
-        int[] targetMajorMinor = majorMinor(targetVersion);
-        if (targetMajorMinor == null) {
-            return Optional.empty();
-        }
-        return allVersions.stream()
-                .filter(version -> hasSameMajorMinor(version, targetMajorMinor))
-                .max(this::compareVersions);
-    }
-
-    /**
      * Tests whether a version shares the supplied major and minor components.
      *
      * @param version          the version to inspect
@@ -1124,8 +1514,7 @@ final class NativeImageMerger {
      */
     private boolean hasSameMajorMinor(String version, int[] targetMajorMinor) {
         int[] candidateMajorMinor = majorMinor(version);
-        return candidateMajorMinor != null
-                && candidateMajorMinor[0] == targetMajorMinor[0]
+        return targetMajorMinor != null && candidateMajorMinor != null && candidateMajorMinor[0] == targetMajorMinor[0]
                 && candidateMajorMinor[1] == targetMajorMinor[1];
     }
 
@@ -1144,10 +1533,25 @@ final class NativeImageMerger {
             return null;
         }
         try {
-            return new int[]{Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};
+            return new int[] { Integer.parseInt(parts[0]), Integer.parseInt(parts[1]) };
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /**
+     * Validates project metadata versions before sorting or resolving a baseline. Each numeric component must fit in a
+     * signed Java integer and have canonical spelling.
+     *
+     * @param version unqualified project version
+     * @throws IllegalArgumentException if a component is invalid or out of range
+     */
+    private static void checkVersion(String version) {
+        if (!version.matches("(?:0|[1-9][0-9]{0,9})(?:\\.(?:0|[1-9][0-9]{0,9})){2}")) {
+            throw new IllegalArgumentException("Invalid metadata version " + version);
+        }
+        for (String part : version.split("\\."))
+            Integer.parseInt(part);
     }
 
     /**
@@ -1169,17 +1573,6 @@ final class NativeImageMerger {
             }
         }
         return left.compareTo(right);
-    }
-
-    /**
-     * Compares version strings in descending order.
-     *
-     * @param left  the left version
-     * @param right the right version
-     * @return negative, zero, or positive according to descending version order
-     */
-    private int compareVersionsDescending(String left, String right) {
-        return compareVersions(right, left);
     }
 
     /**
@@ -1226,7 +1619,7 @@ final class NativeImageMerger {
                     extractBundles(content, allBundles);
                 }
             } catch (IOException e) {
-                log.warn("Warning: Could not analyze " + file + ": " + e.getMessage());
+                throw new UncheckedIOException("Cannot read metadata " + file, e);
             }
         }
 
@@ -1537,7 +1930,7 @@ final class NativeImageMerger {
      *
      * @param path1 the first resource path
      * @param path2 the second resource path
-     * @return negative if path1 < path2, zero if equal, positive if path1 > path2
+     * @return negative if the first path sorts before the second, zero if equal, positive otherwise
      */
     private int compareByJavaPackage(String path1, String path2) {
         String pkg1 = extractJavaPackageName(path1);
@@ -1577,17 +1970,20 @@ final class NativeImageMerger {
     /**
      * Generates the master metadata index file for the consolidated module.
      *
-     * @param processedVersions set of versions that were actually processed
+     * @param latestVersion     actual aggregate directory
+     * @param allTestedVersions intersection of active rows
+     * @param allowedPackages   packages from active rows
+     * @param selectors         selectors from active rows
      * @throws IOException if file operations fail
      */
-    private void generateTopIndex(Set<String> processedVersions) throws IOException {
-        Set<String> allTestedVersions = collectAllTestedVersions(processedVersions);
-        Set<String> allowedPackages = collectAllowedPackages();
-        Optional<String> defaultForPattern = collectDefaultForPattern();
-
-        // metadata-version should be the latest actually processed version directory
-        String latestVersion = processedVersions.stream().max(this::compareVersions).orElse("unknown");
-
+    private void generateTopIndex(
+            String latestVersion,
+            Set<String> allTestedVersions,
+            Set<String> allowedPackages,
+            Set<String> selectors) throws IOException {
+        if (allowedPackages.isEmpty())
+            allowedPackages.add(groupId);
+        Optional<String> defaultForPattern = combineSelectors(selectors);
         StringBuilder metadataBuilder = new StringBuilder();
         metadataBuilder.append("[\n");
         metadataBuilder.append("  {\n");
@@ -1595,7 +1991,8 @@ final class NativeImageMerger {
         metadataBuilder.append("    \"override\": true,\n");
         metadataBuilder.append("    \"metadata-version\": \"").append(latestVersion).append("\",\n");
         if (defaultForPattern.isPresent()) {
-            metadataBuilder.append("    \"default-for\": \"").append(defaultForPattern.get()).append("\",\n");
+            metadataBuilder.append("    \"default-for\": \"").append(Json.escape(defaultForPattern.get()))
+                    .append("\",\n");
         }
         metadataBuilder.append("    \"tested-versions\": [\n");
 
@@ -1614,7 +2011,7 @@ final class NativeImageMerger {
 
         List<String> sortedPackages = allowedPackages.stream().sorted().toList();
         for (int i = 0; i < sortedPackages.size(); i++) {
-            metadataBuilder.append("      \"").append(sortedPackages.get(i)).append("\"");
+            metadataBuilder.append("      \"").append(Json.escape(sortedPackages.get(i))).append("\"");
             if (i < sortedPackages.size() - 1) {
                 metadataBuilder.append(",");
             }
@@ -1636,20 +2033,12 @@ final class NativeImageMerger {
     }
 
     /**
-     * Collects the native-image default-for selector from module source metadata.
+     * Combines distinct default-for selectors in a stable order.
      *
-     * @return the discovered selector, or empty when source metadata does not define one
+     * @param patterns selectors found in the dependency indexes
+     * @return the combined selector, or empty if none were declared
      */
-    private Optional<String> collectDefaultForPattern() {
-        Set<String> patterns = new LinkedHashSet<>();
-        try (java.util.stream.Stream<Path> paths = Files.walk(projectRootDirectory)) {
-            paths.filter(Files::isRegularFile).filter(this::isSourceNativeImageIndex)
-                    .filter(this::isProjectGroupNativeImagePath)
-                    .filter(path -> !shouldExcludeModule(path)).map(this::extractDefaultForPattern)
-                    .filter(Objects::nonNull).forEach(patterns::add);
-        } catch (IOException e) {
-            log.warn("Warning: Could not scan for default-for metadata: " + e.getMessage());
-        }
+    private Optional<String> combineSelectors(Set<String> patterns) {
         if (patterns.isEmpty()) {
             return Optional.empty();
         }
@@ -1657,9 +2046,11 @@ final class NativeImageMerger {
             return Optional.of(patterns.iterator().next());
         }
         List<String> sortedPatterns = patterns.stream().sorted().toList();
-        log.warn("Warning: Multiple default-for selectors found; merging them with regex alternation: "
-                + String.join(", ", sortedPatterns));
-        return Optional.of(sortedPatterns.stream().map(pattern -> "(?:" + pattern + ")").collect(Collectors.joining("|")));
+        log.warn(
+                "Warning: Multiple default-for selectors found; merging them with regex alternation: "
+                        + String.join(", ", sortedPatterns));
+        return Optional
+                .of(sortedPatterns.stream().map(pattern -> "(?:" + pattern + ")").collect(Collectors.joining("|")));
     }
 
     /**
@@ -1671,137 +2062,6 @@ final class NativeImageMerger {
     private boolean isSourceNativeImageResource(Path path) {
         String pathText = path.toString().replace('\\', '/');
         return pathText.contains("/src/main/resources/META-INF/native-image/");
-    }
-
-    /**
-     * Tests whether a path points to a source native-image index file.
-     *
-     * @param path the path to evaluate
-     * @return true if the path is a source native-image index file
-     */
-    private boolean isSourceNativeImageIndex(Path path) {
-        return isSourceNativeImageResource(path) && path.getFileName().toString().equals("index.json");
-    }
-
-    /**
-     * Extracts the native-image default-for selector from a metadata file.
-     *
-     * @param path the metadata file path
-     * @return the selector value, or null when the file does not define one
-     */
-    private String extractDefaultForPattern(Path path) {
-        try {
-            String content = Files.readString(path);
-            Matcher matcher = DEFAULT_FOR_PROPERTY_PATTERN.matcher(content);
-            if (matcher.find()) {
-                return matcher.group(1);
-            }
-        } catch (IOException e) {
-            log.warn("Warning: Could not read " + path + ": " + e.getMessage());
-        }
-        return null;
-    }
-
-    /**
-     * Collects all tested versions from module index files.
-     *
-     * @param processedVersions set of versions that were processed
-     * @return comprehensive set of all tested versions
-     */
-    private Set<String> collectAllTestedVersions(Set<String> processedVersions) {
-        Set<String> allTestedVersions = new LinkedHashSet<>(processedVersions);
-
-        try {
-            Path projectRoot = projectRootDirectory;
-            try (java.util.stream.Stream<Path> paths = Files.walk(projectRoot)) {
-                paths.filter(Files::isRegularFile).filter(this::isSourceNativeImageResource)
-                        .filter(path -> path.getFileName().toString().equals("index.json"))
-                        .filter(this::isProjectGroupNativeImagePath)
-                        .filter(path -> !shouldExcludeModule(path)).forEach(path -> {
-                            try {
-                                String content = Files.readString(path);
-                                extractTestedVersions(content, allTestedVersions);
-                            } catch (IOException e) {
-                                log.warn("Warning: Could not read " + path + ": " + e.getMessage());
-                            }
-                        });
-            }
-        } catch (IOException e) {
-            log.warn("Warning: Could not scan for index.json files: " + e.getMessage());
-        }
-
-        return allTestedVersions;
-    }
-
-    /**
-     * Collects allowed packages from module index files.
-     *
-     * @return allowed packages for the generated metadata index
-     */
-    private Set<String> collectAllowedPackages() {
-        Set<String> allowedPackages = new LinkedHashSet<>();
-
-        try (java.util.stream.Stream<Path> paths = Files.walk(projectRootDirectory)) {
-            paths.filter(Files::isRegularFile).filter(this::isSourceNativeImageIndex)
-                    .filter(this::isProjectGroupNativeImagePath)
-                    .filter(path -> !shouldExcludeModule(path)).forEach(path -> {
-                        try {
-                            String content = Files.readString(path);
-                            extractAllowedPackages(content, allowedPackages);
-                        } catch (IOException e) {
-                            log.warn("Warning: Could not read " + path + ": " + e.getMessage());
-                        }
-                    });
-        } catch (IOException e) {
-            log.warn("Warning: Could not scan for allowed-packages metadata: " + e.getMessage());
-        }
-
-        if (allowedPackages.isEmpty()) {
-            allowedPackages.add(moduleIdentifier.split(":", 2)[0]);
-        }
-        return allowedPackages;
-    }
-
-    /**
-     * Extracts version numbers from tested-versions array in JSON content.
-     *
-     * @param content           the JSON content containing tested-versions
-     * @param allTestedVersions set to add extracted versions to
-     */
-    private void extractTestedVersions(String content, Set<String> allTestedVersions) {
-        Pattern pattern = Pattern.compile("\"tested-versions\"\\s*:\\s*\\[([^\\]]+)\\]");
-        Matcher matcher = pattern.matcher(content);
-
-        while (matcher.find()) {
-            String versionsStr = matcher.group(1);
-            Pattern versionPattern = Pattern.compile("\"([0-9]+\\.[0-9]+\\.[0-9]+)\"");
-            Matcher versionMatcher = versionPattern.matcher(versionsStr);
-
-            while (versionMatcher.find()) {
-                allTestedVersions.add(versionMatcher.group(1));
-            }
-        }
-    }
-
-    /**
-     * Extracts package names from allowed-packages array in JSON content.
-     *
-     * @param content         the JSON content containing allowed-packages
-     * @param allowedPackages set to add extracted packages to
-     */
-    private void extractAllowedPackages(String content, Set<String> allowedPackages) {
-        Pattern pattern = Pattern.compile("\"allowed-packages\"\\s*:\\s*\\[([^\\]]+)\\]");
-        Matcher matcher = pattern.matcher(content);
-
-        if (matcher.find()) {
-            String packagesString = matcher.group(1);
-            Pattern packagePattern = Pattern.compile("\"([^\"]+)\"");
-            Matcher packageMatcher = packagePattern.matcher(packagesString);
-
-            while (packageMatcher.find()) {
-                allowedPackages.add(packageMatcher.group(1));
-            }
-        }
     }
 
     /**
@@ -1828,7 +2088,8 @@ final class NativeImageMerger {
                 } else if (configType.contains("resource-config")) {
                     statistics.append(countResourcePatterns(content)).append(" resource patterns, ");
                 } else if (REACHABILITY_METADATA_CONFIG.equals(configType)) {
-                    statistics.append(countReachabilityMetadataEntries(content)).append(" reachability metadata entries, ");
+                    statistics.append(countReachabilityMetadataEntries(content))
+                            .append(" reachability metadata entries, ");
                 } else {
                     statistics.append(configType).append(" consolidated, ");
                 }
@@ -1900,62 +2161,39 @@ final class NativeImageMerger {
     }
 
     /**
-     * Accumulates reachability metadata entries while preserving insertion order and avoiding duplicates.
+     * Collects registrations by section in stable input order. Deduplication preserves case-sensitive type names,
+     * activation conditions and member declarations.
+     *
+     * @author Kimi Liu
      */
-    private final class ReachabilityMetadata {
+    private static final class ReachabilityMetadata {
 
         /**
-         * Top-level reachability metadata array entries.
+         * Maps each semantic registration to its first representation in input order.
          */
-        private final Map<String, List<String>> entries = new LinkedHashMap<>();
+        private final Map<String, Map<Map<Object, Object>, String>> sections = new LinkedHashMap<>();
 
         /**
-         * De-duplication keys for top-level reachability metadata entries.
-         */
-        private final Map<String, Set<String>> keys = new LinkedHashMap<>();
-
-        /**
-         * Nested foreign metadata entries.
-         */
-        private final Map<String, List<String>> foreignEntries = new LinkedHashMap<>();
-
-        /**
-         * De-duplication keys for nested foreign metadata entries.
-         */
-        private final Map<String, Set<String>> foreignKeys = new LinkedHashMap<>();
-
-        /**
-         * Constructs a reachability metadata accumulator.
-         */
-        private ReachabilityMetadata() {
-            for (String section : REACHABILITY_ARRAY_SECTIONS) {
-                entries.put(section, new ArrayList<>());
-                keys.put(section, new LinkedHashSet<>());
-            }
-            for (String section : FOREIGN_SECTIONS) {
-                foreignEntries.put(section, new ArrayList<>());
-                foreignKeys.put(section, new LinkedHashSet<>());
-            }
-        }
-
-        /**
-         * Adds a top-level entry if it has not been seen.
+         * Uses structural map equality for JSON objects and set equality for validated member lists. Keeps the first
+         * original registration, including explanatory text, for output.
          *
-         * @param section the section name
-         * @param object  the JSON object entry
+         * @param section normalized metadata section or call direction
+         * @param fields  decoded and validated fields
+         * @param object  original or converted JSON representation
          */
-        private void add(String section, String object) {
-            addEntry(entries.get(section), keys.get(section), object);
-        }
-
-        /**
-         * Adds a foreign metadata entry if it has not been seen.
-         *
-         * @param section the foreign section name
-         * @param object  the JSON object entry
-         */
-        private void addForeign(String section, String object) {
-            addEntry(foreignEntries.get(section), foreignKeys.get(section), object);
+        private void add(String section, Map<Object, Object> fields, String object) {
+            fields.remove("reason");
+            for (String key : MEMBERS) {
+                if (fields.get(key) instanceof List<?> members)
+                    fields.put(key, new HashSet<>(members));
+            }
+            if (fields.get("options") instanceof Map<?, ?> options
+                    && options.get("firstVariadicArg") instanceof BigDecimal index) {
+                var normalized = new HashMap<Object, Object>(options);
+                normalized.put("firstVariadicArg", index.stripTrailingZeros());
+                fields.put("options", normalized);
+            }
+            sections.computeIfAbsent(section, ignored -> new LinkedHashMap<>()).putIfAbsent(fields, object);
         }
 
         /**
@@ -1965,17 +2203,7 @@ final class NativeImageMerger {
          * @return section entries
          */
         private List<String> entries(String section) {
-            return entries.get(section);
-        }
-
-        /**
-         * Returns foreign entries for a section.
-         *
-         * @param section the foreign section name
-         * @return foreign section entries
-         */
-        private List<String> foreignEntries(String section) {
-            return foreignEntries.get(section);
+            return List.copyOf(sections.getOrDefault(section, Map.of()).values());
         }
 
         /**
@@ -1984,26 +2212,9 @@ final class NativeImageMerger {
          * @return true if the foreign object should be written
          */
         private boolean hasForeignEntries() {
-            return foreignEntries.values().stream().anyMatch(list -> !list.isEmpty());
+            return FOREIGN_SECTIONS.stream().anyMatch(sections::containsKey);
         }
 
-        /**
-         * Adds an entry to the supplied collection when unique.
-         *
-         * @param target target entry list
-         * @param seen   de-duplication keys
-         * @param object JSON object entry
-         */
-        private void addEntry(List<String> target, Set<String> seen, String object) {
-            String trimmed = object == null ? "" : object.trim();
-            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
-                return;
-            }
-            String key = generateUniqueObjectKey(trimmed);
-            if (seen.add(key)) {
-                target.add(trimmed);
-            }
-        }
     }
 
 }

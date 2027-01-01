@@ -79,8 +79,8 @@ public class GroomServicesTransformer implements ReproducibleResourceTransformer
     /**
      * Reads a descriptor when the caller does not pass an input timestamp.
      *
-     * @param resource the input entry name
-     * @param input the descriptor stream owned by Shade
+     * @param resource   the input entry name
+     * @param input      the descriptor stream owned by Shade
      * @param relocators the configured class relocators
      * @throws IOException if the descriptor cannot be read
      */
@@ -92,10 +92,10 @@ public class GroomServicesTransformer implements ReproducibleResourceTransformer
     /**
      * Reads services as UTF-8 and collects each relocated provider name once per service.
      *
-     * @param resource the input entry name
-     * @param input the descriptor stream owned by Shade
+     * @param resource   the input entry name
+     * @param input      the descriptor stream owned by Shade
      * @param relocators the configured class relocators
-     * @param time the timestamp supplied by Shade
+     * @param time       the timestamp supplied by Shade
      * @throws IOException if the descriptor cannot be read
      */
     @Override
@@ -118,7 +118,7 @@ public class GroomServicesTransformer implements ReproducibleResourceTransformer
     /**
      * Applies the first matching Shade relocation to a binary class name.
      *
-     * @param name the service or provider name
+     * @param name       the service or provider name
      * @param relocators the configured relocators in Shade order
      * @return the name used in the shaded artifact
      */

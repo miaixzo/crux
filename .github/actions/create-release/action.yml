@@ -2,6 +2,12 @@ name: Create GitHub Release
 description: 'Creates a GitHub Release for an existing Crux tag'
 
 inputs:
+  verified-commit:
+    description: Original tag commit verified by the GitHub-only recovery workflow.
+    default: ''
+  check-only:
+    description: Verify the remote tag and any existing release before Central submission.
+    default: 'false'
   tag:
     description: 'Git tag to release.'
     required: true
@@ -16,19 +22,43 @@ runs:
   using: composite
   steps:
     - name: Create GitHub Release
-      shell: sh
+      shell: bash
       env:
+        CHECK_ONLY: ${{ inputs.check-only }}
         RELEASE_TAG: ${{ inputs.tag }}
         RELEASE_VERSION: ${{ inputs.version }}
         PRERELEASE: ${{ inputs.prerelease }}
+        VERIFIED_COMMIT: ${{ inputs.verified-commit || github.sha }}
       run: |
-        set -eu
-        if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-          exit 0
-        fi
+        set -euo pipefail
+        [[ "$RELEASE_TAG" == "$RELEASE_VERSION" || "$RELEASE_TAG" == "v$RELEASE_VERSION" ]] || exit 1
+        [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]] || exit 1
+        # Prefer the peeled commit of an annotated tag. A moved or deleted tag
+        # must stop both Central submission and GitHub release creation.
+        ref="refs/tags/$RELEASE_TAG"
+        refs=$(git ls-remote --exit-code origin "$ref" "$ref^{}")
+        commit=$(awk -v ref="$ref" '$2 == ref {tag=$1} $2 == ref "^{}" {peeled=$1}
+          END {print peeled ? peeled : tag}' <<< "$refs")
+        [[ "$commit" == "$VERIFIED_COMMIT" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || {
+          echo "::error::Release tag no longer matches the verified commit"
+          exit 1
+        }
 
+        # Only an explicit missing release permits creation. Permission errors,
+        # API failures and malformed responses leave the remote state unchanged.
+        response=$(mktemp)
+        trap 'rm -f "$response"' EXIT
+        status=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+          curl --disable -sS --max-time 30 -H @- -o "$response" -w '%{http_code}' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")
+        case "$status" in
+          200) jq -e --arg tag "$RELEASE_TAG" --argjson pre "$PRERELEASE" \
+                 '.tag_name == $tag and .draft == false and .prerelease == $pre' "$response" >/dev/null
+               exit 0 ;;
+          404) ;;
+          *) echo "::error::GitHub release lookup failed (HTTP $status)"; exit 1 ;;
+        esac
+        if [[ "$CHECK_ONLY" == true ]]; then exit 0; fi
         set -- --repo "$GITHUB_REPOSITORY" --verify-tag --title "Crux $RELEASE_VERSION" --generate-notes
-        if [ "$PRERELEASE" = true ]; then
-          set -- "$@" --prerelease
-        fi
+        if [[ "$PRERELEASE" == true ]]; then set -- "$@" --prerelease; fi
         gh release create "$RELEASE_TAG" "$@"

@@ -54,6 +54,8 @@ import org.eclipse.sisu.Typed;
 
 /**
  * Maven model processor that resolves Groom version placeholders before Maven resolves parent models and plugins.
+ *
+ * @author Kimi Liu
  */
 @Named("core-default")
 @Singleton
@@ -164,9 +166,7 @@ public class GroomModelProcessor extends DefaultModelProcessor {
      * @return {@code true} when at least one property value contains a managed placeholder.
      */
     private static boolean propertiesHaveManagedPlaceholder(Properties properties) {
-        return properties.values().stream()
-                .filter(Objects::nonNull)
-                .map(Object::toString)
+        return properties.values().stream().filter(Objects::nonNull).map(Object::toString)
                 .anyMatch(GroomVersion::hasManagedPlaceholder);
     }
 
@@ -319,7 +319,9 @@ public class GroomModelProcessor extends DefaultModelProcessor {
      * @param groomVersion   the loaded Groom extension version.
      */
     private static void replaceDependencies(
-            Iterable<Dependency> dependencies, String projectVersion, String groomVersion) {
+            Iterable<Dependency> dependencies,
+            String projectVersion,
+            String groomVersion) {
         for (Dependency dependency : dependencies) {
             dependency.setVersion(replace(dependency.getVersion(), projectVersion, groomVersion));
         }

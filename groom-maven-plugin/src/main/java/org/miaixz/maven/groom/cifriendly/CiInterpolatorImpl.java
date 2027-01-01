@@ -35,9 +35,11 @@ import org.codehaus.plexus.interpolation.SimpleRecursionInterceptor;
 import org.codehaus.plexus.interpolation.ValueSource;
 
 /**
- * Based on StringSearchInterpolator from plexus-interpolation,
- * see {@link org.codehaus.plexus.interpolation.StringSearchInterpolator}.
- * This interpolates only the Maven CI Friendly variables revision, sha1 and changelist.
+ * Based on StringSearchInterpolator from plexus-interpolation, see
+ * {@link org.codehaus.plexus.interpolation.StringSearchInterpolator}. This interpolates only the Maven CI Friendly
+ * variables revision, sha1 and changelist.
+ *
+ * @author Kimi Liu
  */
 public class CiInterpolatorImpl implements Interpolator {
 
@@ -174,8 +176,7 @@ public class CiInterpolatorImpl implements Interpolator {
     }
 
     /**
-     * Entry point for recursive resolution of an expression and all of its
-     * nested expressions.
+     * Entry point for recursive resolution of an expression and all of its nested expressions.
      *
      * @param input                the source text to interpolate
      * @param recursionInterceptor the recursion interceptor used to detect expression cycles
@@ -236,8 +237,7 @@ public class CiInterpolatorImpl implements Interpolator {
                 recursionInterceptor.expressionResolutionStarted(realExpr);
                 try {
                     Object value = null;
-                    if (wholeExpr.equals("${revision}")
-                            || wholeExpr.contains("${sha1}")
+                    if (wholeExpr.equals("${revision}") || wholeExpr.contains("${sha1}")
                             || wholeExpr.contains("${changelist}")) {
                         value = existingAnswers.get(realExpr);
                         Object bestAnswer = null;
@@ -305,13 +305,11 @@ public class CiInterpolatorImpl implements Interpolator {
     }
 
     /**
-     * Return any feedback messages and errors that were generated - but
-     * suppressed - during the interpolation process. Since unresolvable
-     * expressions will be left in the source string as-is, this feedback is
-     * optional, and will only be useful for debugging interpolation problems.
+     * Return any feedback messages and errors that were generated - but suppressed - during the interpolation process.
+     * Since unresolvable expressions will be left in the source string as-is, this feedback is optional, and will only
+     * be useful for debugging interpolation problems.
      *
-     * @return a {@link List} that may be interspersed with {@link String} and
-     * {@link Throwable} instances.
+     * @return a {@link List} that may be interspersed with {@link String} and {@link Throwable} instances.
      */
     @Override
     public List getFeedback() {

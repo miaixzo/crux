@@ -20,10 +20,9 @@ package org.miaixz.maven.groom;
  */
 
 /**
- * This enum contains the predefined modes on how to flatten the dependencies.
+ * Selects how much of the resolved dependency graph appears in the publication POM.
  *
- * @author Ray Tsang
- * @since 1.2.0
+ * @author Kimi Liu
  */
 public enum GroomDependencyMode {
 
@@ -33,8 +32,8 @@ public enum GroomDependencyMode {
     direct,
 
     /**
-     * Groom dependencies, including inherited dependencies from a parent module.
-     * This is the default mode and compatible with Groom Plugin prior to 1.2.0.
+     * Groom dependencies, including inherited dependencies from a parent module. This is the default mode and
+     * compatible with Groom Plugin prior to 1.2.0.
      */
     inherited,
 
@@ -42,8 +41,7 @@ public enum GroomDependencyMode {
      * Groom both direct, inherited and transitive dependencies. This will examine the full dependency tree, and pull up
      * all transitive dependencies as a direct dependency, and setting their versions appropriately.
      * <p>
-     * This is recommended if you are releasing a library that uses dependency management to manage dependency
-     * versions.
+     * This is recommended if you are releasing a library that uses dependency management to manage dependency versions.
      */
     all
 

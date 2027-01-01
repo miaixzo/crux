@@ -10,6 +10,8 @@ import org.codehaus.plexus.interpolation.ValueSource;
 
 /**
  * Dynamic proxy wrapper that blocks selected interpolation expressions from a value source.
+ *
+ * @author Kimi Liu
  */
 public class FilteringValueSourceWrapper {
 
@@ -65,12 +67,10 @@ public class FilteringValueSourceWrapper {
      * @param expressionFilter predicate used to decide whether expressions are allowed
      * @return the wrapped value sources
      */
-    @SuppressWarnings({"rawtypes", "unchecked"})
+    @SuppressWarnings({ "rawtypes", "unchecked" })
     public static List<ValueSource> wrap(List<ValueSource> valueSources, Predicate<String> expressionFilter) {
-        return (List) new ArrayList<Object>(valueSources)
-                .stream()
-                .map(vs -> FilteringValueSourceWrapper.wrap(vs, expressionFilter))
-                .collect(Collectors.toList());
+        return (List) new ArrayList<Object>(valueSources).stream()
+                .map(vs -> FilteringValueSourceWrapper.wrap(vs, expressionFilter)).collect(Collectors.toList());
     }
 
     /**
@@ -92,7 +92,7 @@ public class FilteringValueSourceWrapper {
      */
     public Object asProxy() {
 
-        return Proxy.newProxyInstance(classLoader, new Class[]{this.valueSourceClass}, (proxy, method, args) -> {
+        return Proxy.newProxyInstance(classLoader, new Class[] { this.valueSourceClass }, (proxy, method, args) -> {
             if (method.getName().equals("getValue")) {
                 if ((args.length != 1 && args.length != 3) || (args[0] != null && !(args[0] instanceof String))) {
                     throw new InternalError(

@@ -19,10 +19,6 @@ package org.miaixz.maven.groom;
  * under the License.
  */
 
-import javax.inject.Inject;
-import javax.xml.parsers.SAXParser;
-import javax.xml.parsers.SAXParserFactory;
-
 import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
@@ -45,6 +41,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+
+import javax.inject.Inject;
+import javax.xml.parsers.SAXParser;
+import javax.xml.parsers.SAXParserFactory;
 
 import org.apache.maven.RepositoryUtils;
 import org.apache.maven.artifact.Artifact;
@@ -77,11 +77,6 @@ import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
 import org.apache.maven.project.MavenProject;
 import org.apache.maven.settings.Settings;
-import org.miaixz.maven.groom.cifriendly.CiInterpolator;
-import org.miaixz.maven.groom.cifriendly.CiModelInterpolator;
-import org.miaixz.maven.groom.extendedinterpolation.ExtendedModelInterpolator;
-import org.miaixz.maven.groom.extendedinterpolation.ExtendedStringSearchModelInterpolator;
-import org.miaixz.maven.groom.model.resolution.GroomModelResolver;
 import org.codehaus.plexus.util.StringUtils;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.codehaus.plexus.util.xml.pull.XmlPullParserException;
@@ -103,6 +98,12 @@ import org.eclipse.aether.util.graph.transformer.ConflictResolver;
 import org.xml.sax.Attributes;
 import org.xml.sax.ext.DefaultHandler2;
 
+import org.miaixz.maven.groom.cifriendly.CiInterpolator;
+import org.miaixz.maven.groom.cifriendly.CiModelInterpolator;
+import org.miaixz.maven.groom.extendedinterpolation.ExtendedModelInterpolator;
+import org.miaixz.maven.groom.extendedinterpolation.ExtendedStringSearchModelInterpolator;
+import org.miaixz.maven.groom.model.resolution.GroomModelResolver;
+
 /**
  * Mojo that creates the groomed publication POM for the current Maven project.
  * <p>
@@ -110,7 +111,7 @@ import org.xml.sax.ext.DefaultHandler2;
  * {@link GroomMode}, and writes the final POM with stable Bus formatting. When configured, the mojo also updates the
  * current {@link MavenProject} to point at the generated POM before later Maven lifecycle goals run.
  *
- * @author Joerg Hohwiller (hohwille at users.sourceforge.net)
+ * @author Kimi Liu
  */
 @Mojo(name = "groom", requiresDependencyCollection = ResolutionScope.RUNTIME, threadSafe = true)
 public class GroomMojo extends AbstractGroomMojo {
@@ -123,8 +124,7 @@ public class GroomMojo extends AbstractGroomMojo {
     /**
      * Pattern used to remove explicit Maven default compile scopes.
      */
-    private static final Pattern COMPILE_SCOPE_PATTERN =
-            Pattern.compile("(?m)^[ \\t]*<scope>compile</scope>\\r?\\n?");
+    private static final Pattern COMPILE_SCOPE_PATTERN = Pattern.compile("(?m)^[ \\t]*<scope>compile</scope>\\r?\\n?");
 
     /**
      * Pattern that normalizes all line-ending variants.
@@ -255,10 +255,8 @@ public class GroomMojo extends AbstractGroomMojo {
     private GroomDescriptor pomElements;
     /**
      * Dictates whether dependency exclusions stanzas should be included in the flattened POM. By default exclusions
-     * will be included in the flattened POM but if you wish to omit exclusions stanzas from being present then set
-     * this configuration property to <code>true</code>.
-     *
-     * @since 1.3.0
+     * will be included in the flattened POM but if you wish to omit exclusions stanzas from being present then set this
+     * configuration property to <code>true</code>.
      */
     @Parameter(defaultValue = "false", required = false)
     private boolean omitExclusions;
@@ -266,16 +264,16 @@ public class GroomMojo extends AbstractGroomMojo {
      * Predefined grooming mode used to select a complete {@link GroomDescriptor}.
      * <p>
      * Supported values are {@code oss}, {@code ossrh}, {@code bom}, {@code defaults}, {@code clean}, {@code fatjar},
-     * and {@code resolveCiFriendliesOnly}. Use {@link #pomElements} for element-by-element handling when these modes are
-     * not specific enough.
+     * and {@code resolveCiFriendliesOnly}. Use {@link #pomElements} for element-by-element handling when these modes
+     * are not specific enough.
      * </p>
      */
     @Parameter(property = "groom.mode", required = false)
     private GroomMode groomMode;
     /**
-     * The different possible values for groomDependencyMode:
-     * <table border="1" summary="">
-     * <thead>
+     * Controls how dependency versions are recorded in the publication POM.
+     * <table>
+     * <caption>Dependency handling modes</caption> <thead>
      * <tr>
      * <td>Mode</td>
      * <td>Description</td>
@@ -283,22 +281,36 @@ public class GroomMojo extends AbstractGroomMojo {
      * </thead><tbody>
      * <tr>
      * <td>direct</td>
-     * <td><p>Groom only the direct dependency versions, excluding inherited dependencies from a parent module.</p>
-     * <p>This was the default mode with Groom Plugin in versions 1.4.0 up to 1.6.0.
-     * </td>
+     * <td>
+     * <p>
+     * Groom only the direct dependency versions, excluding inherited dependencies from a parent module.
+     * </p>
+     * <p>
+     * This was the default mode with Groom Plugin in versions 1.4.0 up to 1.6.0.</td>
      * </tr>
      * <tr>
      * <td>inherited</td>
-     * <td><p>Groom the dependency versions, including inherited dependencies from a parent module</p>
-     * <p>This is the default mode and compatible with Groom Plugin prior to 1.2.0, this mode was called <tt>direct</tt> between versions 1.2.0 and 1.3.0.</p>
+     * <td>
+     * <p>
+     * Groom the dependency versions, including inherited dependencies from a parent module
+     * </p>
+     * <p>
+     * This is the default mode and compatible with Groom Plugin prior to 1.2.0, this mode was called {@code direct}
+     * between versions 1.2.0 and 1.3.0.
+     * </p>
      * </td>
      * </tr>
      * <tr>
      * <td>all</td>
-     * <td><p>Groom both direct and transitive dependencies. This will examine the full dependency tree, and pull up
-     * all transitive dependencies as a direct dependency, and setting their versions appropriately.</p>
-     * <p>This is recommended if you are releasing a library that uses dependency management to manage dependency
-     * versions.</p></td>
+     * <td>
+     * <p>
+     * Groom both direct and transitive dependencies. This will examine the full dependency tree, and pull up all
+     * transitive dependencies as a direct dependency, and setting their versions appropriately.
+     * </p>
+     * <p>
+     * This is recommended if you are releasing a library that uses dependency management to manage dependency versions.
+     * </p>
+     * </td>
      * </tr>
      * </tbody>
      * </table>
@@ -306,25 +318,18 @@ public class GroomMojo extends AbstractGroomMojo {
     @Parameter(property = "groom.dependency.mode", required = false)
     private GroomDependencyMode groomDependencyMode;
     /**
-     * The core maven model readers/writers are discarding the comments of the pom.xml.
-     * By setting keepCommentsInPom to true the current comments are moved to the flattened pom.xml.
-     * Default value is false (= not re-adding comments).
-     *
-     * @since 1.3.0
+     * The core maven model readers/writers are discarding the comments of the pom.xml. By setting keepCommentsInPom to
+     * true the current comments are moved to the flattened pom.xml. Default value is false (= not re-adding comments).
      */
     @Parameter(property = "groom.dependency.keepComments", required = false, defaultValue = "false")
     private boolean keepCommentsInPom;
     /**
      * If {@code true} the groom goal will be skipped.
-     *
-     * @since 1.6.0
      */
     @Parameter(property = "groom.groom.skip", defaultValue = "false")
     private boolean skipGroom;
     /**
      * The default operation to use when no element handling is given. Defaults to <code>flatten</code>.
-     *
-     * @since 1.6.0
      */
     @Parameter(property = "groom.dependency.defaultOperation", required = false, defaultValue = "flatten")
     private ElementHandling defaultOperation;
@@ -405,7 +410,7 @@ public class GroomMojo extends AbstractGroomMojo {
      *
      * @param repositories is the {@link List} of {@link Repository} elements. May be <code>null</code>.
      * @return the flattened {@link List} of {@link Repository} elements or <code>null</code> if <code>null</code> was
-     * given.
+     *         given.
      */
     protected static List<Repository> createGroomedRepositories(List<Repository> repositories) {
         if (repositories != null) {
@@ -458,7 +463,7 @@ public class GroomMojo extends AbstractGroomMojo {
      *
      * @param activation is the {@link Activation} of a {@link Profile}.
      * @return <code>true</code> if the given {@link Activation} is build-time driven, <code>false</code> otherwise (if
-     * it is triggered by OS or JDK).
+     *         it is triggered by OS or JDK).
      */
     protected static boolean isBuildTimeDriven(Activation activation) {
 
@@ -492,10 +497,10 @@ public class GroomMojo extends AbstractGroomMojo {
          * Non-destructive CI-friendly version flattening?
          *
          * NOTE: Regular flattening implies POM rebuilding from scratch, losing original formatting, ordering and
-         * comments (`KeepCommentsInPom` itself is testament to this anything-but-ideal arrangement). Such side
-         * effects are undesirable when it comes to POMs requiring just CI-friendly version interpolation, which are
-         * typically expected to retain their original representation for later inspection. Despite far from elegant,
-         * this dedicated solution ensures POMs are flattened non-destructively.
+         * comments (`KeepCommentsInPom` itself is testament to this anything-but-ideal arrangement). Such side effects
+         * are undesirable when it comes to POMs requiring just CI-friendly version interpolation, which are typically
+         * expected to retain their original representation for later inspection. Despite far from elegant, this
+         * dedicated solution ensures POMs are flattened non-destructively.
          */
         if (groomMode == GroomMode.resolveCiFriendliesOnly && this.pomElements == null && !hasRawPomElements()) {
             ModelsFactory modelsFactory = new ModelsFactory(originalPomFile);
@@ -569,7 +574,7 @@ public class GroomMojo extends AbstractGroomMojo {
      *
      * @param xmlFile is the XML {@link File} to parse.
      * @return the XML comment between the XML header declaration and the root tag or <code>null</code> if NOT
-     * available.
+     *         available.
      * @throws MojoExecutionException if anything goes wrong.
      */
     protected String extractHeaderComment(File xmlFile) throws MojoExecutionException {
@@ -590,10 +595,11 @@ public class GroomMojo extends AbstractGroomMojo {
      *
      * @param pom                    the {@link Model} of the POM to write.
      * @param pomFile                the {@link Path} where to write the given POM will be written to.
-     *                               {@link File#getParentFile()
-     *                               Parent directories} are {@link File#mkdirs() created} automatically.
-     * @param headerComment          is the content of a potential XML comment at the top of the XML (after XML declaration and
-     *                               before root tag). May be <code>null</code> if not present and to be omitted in target POM.
+     *                               {@link File#getParentFile() Parent directories} are {@link File#mkdirs() created}
+     *                               automatically.
+     * @param headerComment          is the content of a potential XML comment at the top of the XML (after XML
+     *                               declaration and before root tag). May be <code>null</code> if not present and to be
+     *                               omitted in target POM.
      * @param anOriginalCommentsPath comment restoration helper for original POM comments, or {@code null}
      * @throws MojoExecutionException if the operation failed (e.g. due to an {@link IOException}).
      */
@@ -641,7 +647,8 @@ public class GroomMojo extends AbstractGroomMojo {
         }
         if (resolveProjectVersion) {
             data = GroomVersion.replaceProjectVersionPlaceholders(
-                    data, GroomVersion.resolveProjectVersion(this.session, this.project));
+                    data,
+                    GroomVersion.resolveProjectVersion(this.session, this.project));
         }
         if (shouldRemoveCompileScope()) {
             data = COMPILE_SCOPE_PATTERN.matcher(data).replaceAll("");
@@ -664,8 +671,9 @@ public class GroomMojo extends AbstractGroomMojo {
                     getLog().debug("Issue reading file: " + file, e);
                 }
             } else {
-                getLog().debug("file: " + file + ", not exist or has the same length as binaryData.length: "
-                        + binaryData.length);
+                getLog().debug(
+                        "file: " + file + ", not exist or has the same length as binaryData.length: "
+                                + binaryData.length);
             }
             Path parent = file.getParent();
             if (parent != null) {
@@ -1029,11 +1037,13 @@ public class GroomMojo extends AbstractGroomMojo {
      * @return the interpolated POM model.
      */
     private Model createInterpolatedPom(
-            ModelBuildingRequest buildingRequest, Model originalPom, File projectDirectory) {
+            ModelBuildingRequest buildingRequest,
+            Model originalPom,
+            File projectDirectory) {
         LoggingModelProblemCollector problems = new LoggingModelProblemCollector(getLog());
         if (this.groomMode == GroomMode.resolveCiFriendliesOnly) {
-            return this.modelCiFriendlyInterpolator.interpolateModel(
-                    originalPom, projectDirectory, buildingRequest, problems);
+            return this.modelCiFriendlyInterpolator
+                    .interpolateModel(originalPom, projectDirectory, buildingRequest, problems);
         }
         return extendedModelInterpolator.interpolateModel(originalPom, projectDirectory, buildingRequest, problems);
     }
@@ -1048,15 +1058,17 @@ public class GroomMojo extends AbstractGroomMojo {
      * @return the extended interpolated POM model.
      */
     private Model createExtendedInterpolatedPom(
-            ModelBuildingRequest buildingRequest, Model originalPom, Model effectivePom, File projectDirectory) {
+            ModelBuildingRequest buildingRequest,
+            Model originalPom,
+            Model effectivePom,
+            File projectDirectory) {
         LoggingModelProblemCollector problems = new LoggingModelProblemCollector(getLog());
         if (this.groomMode == GroomMode.resolveCiFriendliesOnly) {
-            return this.modelCiFriendlyInterpolator.interpolateModel(
-                    originalPom, projectDirectory, buildingRequest, problems);
+            return this.modelCiFriendlyInterpolator
+                    .interpolateModel(originalPom, projectDirectory, buildingRequest, problems);
         }
         final Model extendedInterpolatedPom = extendedModelInterpolator
-                .interpolateModel(effectivePom, originalPom, projectDirectory, buildingRequest, problems)
-                .clone();
+                .interpolateModel(effectivePom, originalPom, projectDirectory, buildingRequest, problems).clone();
 
         // interpolate parent explicitly because parent is excluded from interpolation
         if (effectivePom.getParent() != null) {
@@ -1136,18 +1148,15 @@ public class GroomMojo extends AbstractGroomMojo {
                     for (Dependency dep : profile.getDependencies()) {
                         Dependency parsedDep = dep.clone();
                         if (managedDependencies.contains(parsedDep)) {
-                            parsedDep.setVersion(
-                                    managedDependencies.resolve(parsedDep).getVersion());
-                            String managedDepScope =
-                                    managedDependencies.resolve(parsedDep).getScope();
+                            parsedDep.setVersion(managedDependencies.resolve(parsedDep).getVersion());
+                            String managedDepScope = managedDependencies.resolve(parsedDep).getScope();
                             if (managedDepScope != null) {
                                 parsedDep.setScope(managedDepScope);
                             }
                             if (parsedDep.getScope() == null) {
                                 parsedDep.setScope("compile");
                             }
-                            String managedDepOptional =
-                                    managedDependencies.resolve(parsedDep).getOptional();
+                            String managedDepOptional = managedDependencies.resolve(parsedDep).getOptional();
                             if (managedDepOptional != null) {
                                 parsedDep.setOptional(managedDepOptional);
                             }
@@ -1212,16 +1221,11 @@ public class GroomMojo extends AbstractGroomMojo {
         if (handling != ElementHandling.remove && handling != ElementHandling.flatten) {
             return false;
         }
-        return property == PomProperty.PARENT
-                || property == PomProperty.PROPERTIES
-                || property == PomProperty.DEPENDENCY_MANAGEMENT
-                || property == PomProperty.DISTRIBUTION_MANAGEMENT
-                || property == PomProperty.REPOSITORIES
-                || property == PomProperty.PLUGIN_REPOSITORIES
-                || property == PomProperty.REPORTING
-                || property == PomProperty.BUILD
-                || property == PomProperty.PROFILES
-                || property == PomProperty.MODULES;
+        return property == PomProperty.PARENT || property == PomProperty.PROPERTIES
+                || property == PomProperty.DEPENDENCY_MANAGEMENT || property == PomProperty.DISTRIBUTION_MANAGEMENT
+                || property == PomProperty.REPOSITORIES || property == PomProperty.PLUGIN_REPOSITORIES
+                || property == PomProperty.REPORTING || property == PomProperty.BUILD
+                || property == PomProperty.PROFILES || property == PomProperty.MODULES;
     }
 
     /**
@@ -1285,8 +1289,8 @@ public class GroomMojo extends AbstractGroomMojo {
     }
 
     /**
-     * Creates a descriptor from the raw {@code pomElements} configuration. This keeps empty-tag and text-value
-     * handling deterministic across Maven versions.
+     * Creates a descriptor from the raw {@code pomElements} configuration. This keeps empty-tag and text-value handling
+     * deterministic across Maven versions.
      *
      * @return the raw descriptor, or {@code null} when no raw configuration exists
      */
@@ -1303,8 +1307,7 @@ public class GroomMojo extends AbstractGroomMojo {
                 continue;
             }
             String value = child.getValue();
-            ElementHandling handling = value == null || value.isBlank()
-                    ? ElementHandling.expand
+            ElementHandling handling = value == null || value.isBlank() ? ElementHandling.expand
                     : ElementHandling.valueOf(value.trim());
             descriptor.setHandling(child.getName(), handling);
         }
@@ -1380,31 +1383,23 @@ public class GroomMojo extends AbstractGroomMojo {
 
         RequestTrace trace = new RequestTrace(pomFile);
         String context = mojoExecution.getExecutionId();
-        GroomModelResolver resolver = new GroomModelResolver(
-                session.getRepositorySession(),
-                repositorySystem,
-                trace,
-                context,
-                project.getRemoteProjectRepositories(),
-                getReactorModelsFromSession());
+        GroomModelResolver resolver = new GroomModelResolver(session.getRepositorySession(), repositorySystem, trace,
+                context, project.getRemoteProjectRepositories(), getReactorModelsFromSession());
         Properties userAndActiveExternalProfilesProperties = new Properties();
         userAndActiveExternalProfilesProperties.putAll(this.session.getUserProperties());
         this.settings.getProfiles().stream()
-                .filter(p -> this.settings.getActiveProfiles().contains(p.getId())
-                        && !this.session.getRequest().getInactiveProfiles().contains(p.getId()))
+                .filter(
+                        p -> this.settings.getActiveProfiles().contains(p.getId())
+                                && !this.session.getRequest().getInactiveProfiles().contains(p.getId()))
                 .forEach(
                         activeProfile -> userAndActiveExternalProfilesProperties.putAll(activeProfile.getProperties()));
 
         List<String> activeProfiles = Stream.concat(
-                        this.session.getRequest().getActiveProfiles().stream(),
-                        this.settings.getActiveProfiles().stream())
-                .collect(Collectors.toList());
+                this.session.getRequest().getActiveProfiles().stream(),
+                this.settings.getActiveProfiles().stream()).collect(Collectors.toList());
 
-        return new DefaultModelBuildingRequest()
-                .setUserProperties(userAndActiveExternalProfilesProperties)
-                .setSystemProperties(System.getProperties())
-                .setPomFile(pomFile)
-                .setModelResolver(resolver)
+        return new DefaultModelBuildingRequest().setUserProperties(userAndActiveExternalProfilesProperties)
+                .setSystemProperties(System.getProperties()).setPomFile(pomFile).setModelResolver(resolver)
                 .setActiveProfileIds(activeProfiles)
                 .setInactiveProfileIds(this.session.getRequest().getInactiveProfiles());
     }
@@ -1494,7 +1489,7 @@ public class GroomMojo extends AbstractGroomMojo {
      *
      * @param collection is the {@link Collection} to test. May be <code>null</code>.
      * @return <code>true</code> if <code>null</code> or {@link Collection#isEmpty() empty}, <code>false</code>
-     * otherwise.
+     *         otherwise.
      */
     private boolean isEmpty(Collection<?> collection) {
         if (collection == null) {
@@ -1507,8 +1502,8 @@ public class GroomMojo extends AbstractGroomMojo {
      * Checks whether build-dependent profiles are embedded into the generated POM.
      *
      * @return <code>true</code> if build-dependent profiles (triggered by OS or JDK) should be evaluated and their
-     * effect (variables and dependencies) are resolved and embedded into the flattened POM while the profile itself is
-     * stripped. Otherwise if <code>false</code> the profiles will remain untouched.
+     *         effect (variables and dependencies) are resolved and embedded into the flattened POM while the profile
+     *         itself is stripped. Otherwise if <code>false</code> the profiles will remain untouched.
      */
     public boolean isEmbedBuildProfileDependencies() {
         return this.embedBuildProfileDependencies;
@@ -1566,7 +1561,8 @@ public class GroomMojo extends AbstractGroomMojo {
      * @param flattenedDependencies is the {@link List} where to add the collected {@link Dependency dependencies}.
      */
     private void createGroomedDependenciesDirect(
-            List<Dependency> projectDependencies, List<Dependency> flattenedDependencies) {
+            List<Dependency> projectDependencies,
+            List<Dependency> flattenedDependencies) {
         for (Dependency projectDependency : projectDependencies) {
             Dependency flattenedDependency = createGroomedDependency(projectDependency);
             if (flattenedDependency != null) {
@@ -1577,35 +1573,29 @@ public class GroomMojo extends AbstractGroomMojo {
 
     /**
      * Collects the resolved direct and transitive {@link Dependency dependencies} from the given
-     * <code>effectiveModel</code>.
-     * The collected dependencies are stored in order, so that the leaf dependencies are prioritized in front of direct
-     * dependencies.
-     * In addition, every non-leaf dependencies will exclude its own direct dependency, since all transitive
-     * dependencies
-     * will be collected.
+     * <code>effectiveModel</code>. The collected dependencies are stored in order, so that the leaf dependencies are
+     * prioritized in front of direct dependencies. In addition, every non-leaf dependencies will exclude its own direct
+     * dependency, since all transitive dependencies will be collected.
      * <p>
      * Transitive dependencies are all going to be collected and become a direct dependency. Maven should already
-     * resolve
-     * versions properly because now the transitive dependencies are closer to the artifact. However, when this artifact
-     * is
-     * being consumed, Maven Enforcer Convergence rule will fail because there may be multiple versions for the same
-     * transitive dependency.
+     * resolve versions properly because now the transitive dependencies are closer to the artifact. However, when this
+     * artifact is being consumed, Maven Enforcer Convergence rule will fail because there may be multiple versions for
+     * the same transitive dependency.
      * <p>
      * Typically, exclusion can be done by using the wildcard. However, a known Maven issue prevents convergence
-     * enforcer from
-     * working properly w/ wildcard exclusions. Thus, this will exclude each dependencies explicitly rather than using
-     * the wildcard.
+     * enforcer from working properly w/ wildcard exclusions. Thus, this will exclude each dependencies explicitly
+     * rather than using the wildcard.
      *
      * @param projectDependencies   is the effective POM {@link Model}'s current dependencies
+     * @param managedDependencies   managed dependencies applied to the collection request
      * @param flattenedDependencies is the {@link List} where to add the collected {@link Dependency dependencies}.
-     * @throws DependencyCollectionException
-     * @throws ArtifactDescriptorException
+     * @throws DependencyCollectionException if the dependency graph cannot be collected
+     * @throws ArtifactDescriptorException   if a dependency descriptor cannot be read
      */
     private void createGroomedDependenciesAll(
             List<Dependency> projectDependencies,
             List<Dependency> managedDependencies,
-            List<Dependency> flattenedDependencies)
-            throws ArtifactDescriptorException, DependencyCollectionException {
+            List<Dependency> flattenedDependencies) throws ArtifactDescriptorException, DependencyCollectionException {
         final Queue<DependencyNode> dependencyNodeLinkedList = new LinkedList<>();
         final Set<String> processedDependencies = new HashSet<>();
         final Artifact projectArtifact = this.project.getArtifact();
@@ -1614,8 +1604,8 @@ public class GroomMojo extends AbstractGroomMojo {
         collectRequest.setRepositories(project.getRemoteProjectRepositories());
         collectRequest.setRootArtifact(RepositoryUtils.toArtifact(projectArtifact));
         for (Dependency dependency : projectDependencies) {
-            collectRequest.addDependency(RepositoryUtils.toDependency(
-                    dependency, session.getRepositorySession().getArtifactTypeRegistry()));
+            collectRequest.addDependency(
+                    RepositoryUtils.toDependency(dependency, session.getRepositorySession().getArtifactTypeRegistry()));
         }
 
         for (Artifact artifact : project.getArtifacts()) {
@@ -1623,8 +1613,8 @@ public class GroomMojo extends AbstractGroomMojo {
         }
 
         for (Dependency dependency : managedDependencies) {
-            collectRequest.addManagedDependency(RepositoryUtils.toDependency(
-                    dependency, session.getRepositorySession().getArtifactTypeRegistry()));
+            collectRequest.addManagedDependency(
+                    RepositoryUtils.toDependency(dependency, session.getRepositorySession().getArtifactTypeRegistry()));
         }
 
         DefaultRepositorySystemSession derived = new DefaultRepositorySystemSession(session.getRepositorySession());
@@ -1635,11 +1625,11 @@ public class GroomMojo extends AbstractGroomMojo {
 
         final DependencyNode root = collectResult.getRoot();
         final Set<String> directDependencyKeys = Stream.concat(
-                        projectDependencies.stream().map(this::getKey),
-                        project.getArtifacts().stream().map(this::getKey))
-                .collect(Collectors.toSet());
+                projectDependencies.stream().map(this::getKey),
+                project.getArtifacts().stream().map(this::getKey)).collect(Collectors.toSet());
 
         root.accept(new DependencyVisitor() {
+
             /**
              * Visits a dependency node before its children and collects dependencies that should be written to the
              * groomed POM.
@@ -1675,6 +1665,7 @@ public class GroomMojo extends AbstractGroomMojo {
             public boolean visitLeave(DependencyNode node) {
                 return true;
             }
+
         });
 
         while (!dependencyNodeLinkedList.isEmpty()) {
@@ -1695,14 +1686,14 @@ public class GroomMojo extends AbstractGroomMojo {
             if (!omitExclusions) {
                 List<Exclusion> exclusions = new LinkedList<>();
 
-                org.eclipse.aether.artifact.Artifact aetherArtifact = new DefaultArtifact(
-                        artifact.getGroupId(), artifact.getArtifactId(), null, artifact.getVersion());
+                org.eclipse.aether.artifact.Artifact aetherArtifact = new DefaultArtifact(artifact.getGroupId(),
+                        artifact.getArtifactId(), null, artifact.getVersion());
                 ArtifactDescriptorRequest request = new ArtifactDescriptorRequest(aetherArtifact, null, null);
-                ArtifactDescriptorResult artifactDescriptorResult =
-                        repositorySystem.readArtifactDescriptor(this.session.getRepositorySession(), request);
+                ArtifactDescriptorResult artifactDescriptorResult = repositorySystem
+                        .readArtifactDescriptor(this.session.getRepositorySession(), request);
 
-                for (org.eclipse.aether.graph.Dependency artifactDependency :
-                        artifactDescriptorResult.getDependencies()) {
+                for (org.eclipse.aether.graph.Dependency artifactDependency : artifactDescriptorResult
+                        .getDependencies()) {
                     if (JavaScopes.TEST.equals(artifactDependency.getScope())) {
                         continue;
                     }
@@ -1730,30 +1721,34 @@ public class GroomMojo extends AbstractGroomMojo {
     }
 
     /**
-     * Keep in sync with {@link #getKey(org.eclipse.aether.graph.Dependency)}
-     * and {@link #getKey(Dependency)}.
+     * Identifies a resolved Maven artifact independently of its version.
+     *
+     * @param a resolved Maven artifact
+     * @return group, artifact and extension followed by the optional classifier
      */
     private String getKey(Artifact a) {
-        final String ext =
-                artifactHandlerManager.getArtifactHandler(a.getType()).getExtension();
+        final String ext = artifactHandlerManager.getArtifactHandler(a.getType()).getExtension();
         return a.getGroupId() + ":" + a.getArtifactId() + ":" + ext
                 + (a.getClassifier() != null ? ":" + a.getClassifier() : "");
     }
 
     /**
-     * Keep in sync with {@link #getKey(org.eclipse.aether.graph.Dependency)}
-     * and {@link #getKey(Artifact)}
+     * Identifies a dependency from the project model independently of its version.
+     *
+     * @param d dependency from the project model
+     * @return group, artifact and extension followed by the optional classifier
      */
     private String getKey(Dependency d) {
-        final String ext =
-                artifactHandlerManager.getArtifactHandler(d.getType()).getExtension();
+        final String ext = artifactHandlerManager.getArtifactHandler(d.getType()).getExtension();
         return d.getGroupId() + ":" + d.getArtifactId() + ":" + ext
                 + (d.getClassifier() != null ? ":" + d.getClassifier() : "");
     }
 
     /**
-     * Keep in sync with {@link #getKey(Dependency)}
-     * and {@link #getKey(Artifact)}.
+     * Identifies a dependency from the repository graph independently of its version.
+     *
+     * @param dependency dependency from the repository graph
+     * @return group, artifact and extension followed by the optional classifier
      */
     private String getKey(org.eclipse.aether.graph.Dependency dependency) {
         final org.eclipse.aether.artifact.Artifact a = dependency.getArtifact();
@@ -1775,8 +1770,7 @@ public class GroomMojo extends AbstractGroomMojo {
         // List<Dependency> projectDependencies = currentProject.getOriginalModel().getDependencies();
         List<Dependency> projectDependencies = effectiveModel.getDependencies();
 
-        if (groomDependencyMode == null
-                || groomDependencyMode == GroomDependencyMode.direct
+        if (groomDependencyMode == null || groomDependencyMode == GroomDependencyMode.direct
                 || groomDependencyMode == GroomDependencyMode.inherited) {
             createGroomedDependenciesDirect(projectDependencies, flattenedDependencies);
         } else if (groomDependencyMode == GroomDependencyMode.all) {
@@ -1798,7 +1792,7 @@ public class GroomMojo extends AbstractGroomMojo {
      *
      * @param projectDependency is the project {@link Dependency}.
      * @return the flattened {@link Dependency} or <code>null</code> if the given {@link Dependency} is NOT relevant for
-     * flattened POM.
+     *         flattened POM.
      */
     protected Dependency createGroomedDependency(Dependency projectDependency) {
         if (JavaScopes.TEST.equals(projectDependency.getScope())) {
@@ -1815,8 +1809,8 @@ public class GroomMojo extends AbstractGroomMojo {
     /**
      * Tests whether Maven should use the generated groomed POM for later lifecycle goals.
      *
-     * @return <code>true</code> if the generated groomed POM shall be {@link MavenProject#setFile(java.io.File) set}
-     * as POM artifact of the {@link MavenProject}, <code>false</code> otherwise.
+     * @return <code>true</code> if the generated groomed POM shall be {@link MavenProject#setFile(java.io.File) set} as
+     *         POM artifact of the {@link MavenProject}, <code>false</code> otherwise.
      */
     public boolean isUpdatePomFile() {
         return this.updatePomFile;
@@ -1824,6 +1818,8 @@ public class GroomMojo extends AbstractGroomMojo {
 
     /**
      * Lazy factory for the different model views needed by POM element handling.
+     *
+     * @author Kimi Liu
      */
     private class ModelsFactory {
 
@@ -1879,9 +1875,7 @@ public class GroomMojo extends AbstractGroomMojo {
          */
         public Model getEffectivePom() throws MojoExecutionException {
             if (effectivePom == null) {
-                this.effectivePom = GroomMojo.this
-                        .createEffectivePom(createModelBuildingRequest(pomFile))
-                        .clone();
+                this.effectivePom = GroomMojo.this.createEffectivePom(createModelBuildingRequest(pomFile)).clone();
             }
             return this.effectivePom;
         }
@@ -1922,8 +1916,7 @@ public class GroomMojo extends AbstractGroomMojo {
                 this.interpolatedPom = createInterpolatedPom(
                         createModelBuildingRequest(pomFile),
                         getOriginalPom().clone(),
-                        getResolvedPom().getProjectDirectory())
-                        .clone();
+                        getResolvedPom().getProjectDirectory()).clone();
             }
             return this.interpolatedPom;
         }
@@ -1940,8 +1933,7 @@ public class GroomMojo extends AbstractGroomMojo {
                         createModelBuildingRequest(pomFile),
                         getOriginalPom().clone(),
                         getEffectivePom().clone(),
-                        getResolvedPom().getProjectDirectory())
-                        .clone();
+                        getResolvedPom().getProjectDirectory()).clone();
             }
             return this.extendedInterpolatedPom;
         }
@@ -1970,27 +1962,37 @@ public class GroomMojo extends AbstractGroomMojo {
             switch (handling) {
                 case expand:
                     return this.getEffectivePom();
+
                 case keep:
                     return this.getOriginalPom();
+
                 case resolve:
                     return this.getResolvedPom();
+
                 case interpolate:
                     return this.getInterpolatedPom();
+
                 case extended_interpolate:
                     return this.getExtendedInterpolatedPom();
+
                 case flatten:
                     return this.getCleanPom();
+
                 case remove:
                     return null;
+
                 default:
                     throw new IllegalStateException(handling.toString());
             }
         }
+
     }
 
     /**
      * This class is a simple SAX handler that extracts the first comment located before the root tag in an XML
      * document.
+     *
+     * @author Kimi Liu
      */
     private class SaxHeaderCommentHandler extends DefaultHandler2 {
 
@@ -2057,6 +2059,7 @@ public class GroomMojo extends AbstractGroomMojo {
 
             this.rootTagSeen = true;
         }
+
     }
 
 }

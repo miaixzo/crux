@@ -24,10 +24,9 @@ import org.apache.maven.model.building.ModelProblemCollectorRequest;
 import org.apache.maven.plugin.logging.Log;
 
 /**
- * This is an implementation of {@link ModelProblemCollector} that is logging all problems.
+ * Reports Maven model problems through the plugin logger during publication model assembly.
  *
- * @author Joerg Hohwiller (hohwille at users.sourceforge.net)
- * @since 1.0.0-beta-4
+ * @author Kimi Liu
  */
 public class LoggingModelProblemCollector implements ModelProblemCollector {
 

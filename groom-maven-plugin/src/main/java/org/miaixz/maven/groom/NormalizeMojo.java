@@ -5,13 +5,12 @@ import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.ResolutionScope;
 
 /**
- * Alias goal for {@link GroomMojo} used by Bus publication POM generation.
+ * Provides the {@code normalize} goal as an alias for {@link GroomMojo}. Both goals generate the publication model
+ * using the same element and dependency policies.
+ *
+ * @author Kimi Liu
  */
-@Mojo(
-        name = "normalize",
-        defaultPhase = LifecyclePhase.PROCESS_RESOURCES,
-        requiresDependencyCollection = ResolutionScope.RUNTIME,
-        threadSafe = true)
+@Mojo(name = "normalize", defaultPhase = LifecyclePhase.PROCESS_RESOURCES, requiresDependencyCollection = ResolutionScope.RUNTIME, threadSafe = true)
 public class NormalizeMojo extends GroomMojo {
 
     /**

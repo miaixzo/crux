@@ -19,10 +19,6 @@ package org.miaixz.maven.groom.cifriendly;
  * under the License.
  */
 
-import javax.inject.Inject;
-import javax.inject.Named;
-import javax.inject.Singleton;
-
 import java.io.File;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
@@ -38,6 +34,10 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+
+import javax.inject.Inject;
+import javax.inject.Named;
+import javax.inject.Singleton;
 
 import org.apache.maven.model.Model;
 import org.apache.maven.model.building.ModelBuildingRequest;
@@ -62,7 +62,11 @@ import org.codehaus.plexus.interpolation.ValueSource;
 import org.codehaus.plexus.interpolation.util.ValueSourceUtils;
 
 /**
- * Based on StringSearchModelInterpolator in maven-model-builder.
+ * Interpolates CI-friendly version expressions throughout a Maven model. Based on Maven’s
+ * {@code StringSearchModelInterpolator}, it traverses nested model objects and reports interpolation problems through
+ * the supplied collector.
+ *
+ * @author Kimi Liu
  */
 @Named
 @Singleton
@@ -81,8 +85,8 @@ public class CiModelInterpolator implements CiInterpolator {
     /**
      * Cached reflection metadata for model object interpolation.
      */
-    private static final Map<Class<?>, InterpolateObjectAction.CacheItem> CACHED_ENTRIES =
-            new ConcurrentHashMap<>(80, 0.75f, 2);
+    private static final Map<Class<?>, InterpolateObjectAction.CacheItem> CACHED_ENTRIES = new ConcurrentHashMap<>(80,
+            0.75f, 2);
     // Empirical data from 3.x, actual =40
 
     static {
@@ -148,7 +152,10 @@ public class CiModelInterpolator implements CiInterpolator {
      */
     @Override
     public Model interpolateModel(
-            Model model, File projectDir, ModelBuildingRequest config, ModelProblemCollector problems) {
+            Model model,
+            File projectDir,
+            ModelBuildingRequest config,
+            ModelProblemCollector problems) {
         interpolateObject(model, model, projectDir, config, problems);
 
         return model;
@@ -190,7 +197,11 @@ public class CiModelInterpolator implements CiInterpolator {
      * @param problems   the collector used to report interpolation problems
      */
     protected void interpolateObject(
-            Object obj, Model model, File projectDir, ModelBuildingRequest config, ModelProblemCollector problems) {
+            Object obj,
+            Model model,
+            File projectDir,
+            ModelBuildingRequest config,
+            ModelProblemCollector problems) {
         try {
             List<? extends ValueSource> valueSources = createValueSources(model, projectDir, config, problems);
             List<? extends InterpolationPostProcessor> postProcessors = createPostProcessors(model, projectDir, config);
@@ -233,9 +244,9 @@ public class CiModelInterpolator implements CiInterpolator {
                 try {
                     result = getInterpolator().interpolate(result, getRecursionInterceptor());
                 } catch (InterpolationException e) {
-                    problems.add(new ModelProblemCollectorRequest(Severity.ERROR, Version.BASE)
-                            .setMessage(e.getMessage())
-                            .setException(e));
+                    problems.add(
+                            new ModelProblemCollectorRequest(Severity.ERROR, Version.BASE).setMessage(e.getMessage())
+                                    .setException(e));
                 }
 
                 getInterpolator().clearFeedback();
@@ -295,42 +306,40 @@ public class CiModelInterpolator implements CiInterpolator {
         List<ValueSource> valueSources = new ArrayList<>(9);
 
         if (projectDir != null) {
-            ValueSource basedirValueSource = new PrefixedValueSourceWrapper(
-                    new AbstractValueSource(false) {
-                        /**
-                         * Resolves the project base directory expression.
-                         *
-                         * @param expression the expression name
-                         * @return the project base directory or {@code null}
-                         */
-                        public Object getValue(String expression) {
-                            if ("basedir".equals(expression)) {
-                                return projectDir.getAbsolutePath();
-                            }
-                            return null;
-                        }
-                    },
-                    PROJECT_PREFIXES,
-                    true);
+            ValueSource basedirValueSource = new PrefixedValueSourceWrapper(new AbstractValueSource(false) {
+
+                /**
+                 * Resolves the project base directory expression.
+                 *
+                 * @param expression the expression name
+                 * @return the project base directory or {@code null}
+                 */
+                public Object getValue(String expression) {
+                    if ("basedir".equals(expression)) {
+                        return projectDir.getAbsolutePath();
+                    }
+                    return null;
+                }
+
+            }, PROJECT_PREFIXES, true);
             valueSources.add(basedirValueSource);
 
-            ValueSource baseUriValueSource = new PrefixedValueSourceWrapper(
-                    new AbstractValueSource(false) {
-                        /**
-                         * Resolves the project base URI expression.
-                         *
-                         * @param expression the expression name
-                         * @return the project base URI or {@code null}
-                         */
-                        public Object getValue(String expression) {
-                            if ("baseUri".equals(expression)) {
-                                return projectDir.getAbsoluteFile().toURI().toString();
-                            }
-                            return null;
-                        }
-                    },
-                    PROJECT_PREFIXES,
-                    false);
+            ValueSource baseUriValueSource = new PrefixedValueSourceWrapper(new AbstractValueSource(false) {
+
+                /**
+                 * Resolves the project base URI expression.
+                 *
+                 * @param expression the expression name
+                 * @return the project base URI or {@code null}
+                 */
+                public Object getValue(String expression) {
+                    if ("baseUri".equals(expression)) {
+                        return projectDir.getAbsoluteFile().toURI().toString();
+                    }
+                    return null;
+                }
+
+            }, PROJECT_PREFIXES, false);
             valueSources.add(baseUriValueSource);
             valueSources.add(new BuildTimestampValueSource(config.getBuildStartTime(), modelProperties));
         }
@@ -344,6 +353,7 @@ public class CiModelInterpolator implements CiInterpolator {
         valueSources.add(new MapBasedValueSource(config.getSystemProperties()));
 
         valueSources.add(new AbstractValueSource(false) {
+
             /**
              * Resolves environment variables from the model building request.
              *
@@ -353,6 +363,7 @@ public class CiModelInterpolator implements CiInterpolator {
             public Object getValue(String expression) {
                 return config.getSystemProperties().getProperty("env." + expression);
             }
+
         });
 
         valueSources.add(modelValueSource2);
@@ -369,11 +380,14 @@ public class CiModelInterpolator implements CiInterpolator {
      * @return the post processors used by interpolation
      */
     protected List<? extends InterpolationPostProcessor> createPostProcessors(
-            final Model model, final File projectDir, final ModelBuildingRequest config) {
+            final Model model,
+            final File projectDir,
+            final ModelBuildingRequest config) {
         List<InterpolationPostProcessor> processors = new ArrayList<>(2);
         if (projectDir != null) {
-            processors.add(new PathTranslatingPostProcessor(
-                    PROJECT_PREFIXES, TRANSLATED_PATH_EXPRESSIONS, projectDir, pathTranslator));
+            processors.add(
+                    new PathTranslatingPostProcessor(PROJECT_PREFIXES, TRANSLATED_PATH_EXPRESSIONS, projectDir,
+                            pathTranslator));
         }
         processors.add(new UrlNormalizingPostProcessor(urlNormalizer));
         return processors;
@@ -408,6 +422,8 @@ public class CiModelInterpolator implements CiInterpolator {
 
     /**
      * Reflection action that walks an object graph and interpolates string values in place.
+     *
+     * @author Kimi Liu
      */
     private static final class InterpolateObjectAction implements Runnable {
 
@@ -445,11 +461,8 @@ public class CiModelInterpolator implements CiInterpolator {
          * @param modelInterpolator the owning model interpolator
          * @param problems          the collector used to report interpolation problems
          */
-        InterpolateObjectAction(
-                Object target,
-                List<? extends ValueSource> valueSources,
-                List<? extends InterpolationPostProcessor> postProcessors,
-                CiModelInterpolator modelInterpolator,
+        InterpolateObjectAction(Object target, List<? extends ValueSource> valueSources,
+                List<? extends InterpolationPostProcessor> postProcessors, CiModelInterpolator modelInterpolator,
                 ModelProblemCollector problems) {
             this.valueSources = valueSources;
             this.postProcessors = postProcessors;
@@ -545,7 +558,9 @@ public class CiModelInterpolator implements CiInterpolator {
         }
 
         /**
-         * Cached reflection metadata for one class.
+         * Caches the fields that participate in interpolation for a single model class.
+         *
+         * @author Kimi Liu
          */
         private static class CacheItem {
 
@@ -644,10 +659,13 @@ public class CiModelInterpolator implements CiInterpolator {
             public boolean isArray() {
                 return isArray;
             }
+
         }
 
         /**
          * Cached field accessor that knows how to interpolate one field type.
+         *
+         * @author Kimi Liu
          */
         abstract static class CacheField {
 
@@ -679,15 +697,15 @@ public class CiModelInterpolator implements CiInterpolator {
                         doInterpolate(target, interpolateObjectAction);
                     } catch (IllegalArgumentException e) {
                         interpolateObjectAction.problems.add(
-                                new ModelProblemCollectorRequest(Severity.ERROR, Version.BASE)
-                                        .setMessage("Failed to interpolate field3: " + field + " on class: "
+                                new ModelProblemCollectorRequest(Severity.ERROR, Version.BASE).setMessage(
+                                        "Failed to interpolate field3: " + field + " on class: "
                                                 + field.getType().getName())
                                         .setException(e)); // todo: Not entirely
                         // the same message
                     } catch (IllegalAccessException e) {
                         interpolateObjectAction.problems.add(
-                                new ModelProblemCollectorRequest(Severity.ERROR, Version.BASE)
-                                        .setMessage("Failed to interpolate field4: " + field + " on class: "
+                                new ModelProblemCollectorRequest(Severity.ERROR, Version.BASE).setMessage(
+                                        "Failed to interpolate field4: " + field + " on class: "
                                                 + field.getType().getName())
                                         .setException(e));
                     } finally {
@@ -714,10 +732,13 @@ public class CiModelInterpolator implements CiInterpolator {
             public String toString() {
                 return field.toString();
             }
+
         }
 
         /**
          * Cached field accessor for string fields.
+         *
+         * @author Kimi Liu
          */
         static final class StringField extends CacheField {
 
@@ -750,10 +771,13 @@ public class CiModelInterpolator implements CiInterpolator {
                     field.set(target, interpolated);
                 }
             }
+
         }
 
         /**
          * Cached field accessor for list fields.
+         *
+         * @author Kimi Liu
          */
         static final class ListField extends CacheField {
 
@@ -808,10 +832,13 @@ public class CiModelInterpolator implements CiInterpolator {
                     }
                 }
             }
+
         }
 
         /**
          * Cached field accessor for map fields.
+         *
+         * @author Kimi Liu
          */
         static final class MapField extends CacheField {
 
@@ -863,10 +890,13 @@ public class CiModelInterpolator implements CiInterpolator {
                     }
                 }
             }
+
         }
 
         /**
          * Cached field accessor for nested object fields.
+         *
+         * @author Kimi Liu
          */
         static final class ObjectField extends CacheField {
 
@@ -903,11 +933,15 @@ public class CiModelInterpolator implements CiInterpolator {
                     }
                 }
             }
+
         }
+
     }
 
     /**
      * Value source that resolves Maven build timestamp expressions.
+     *
+     * @author Kimi Liu
      */
     static class BuildTimestampValueSource extends AbstractValueSource {
 
@@ -939,10 +973,13 @@ public class CiModelInterpolator implements CiInterpolator {
             }
             return null;
         }
+
     }
 
     /**
      * Value source wrapper that reports deprecated expression prefixes.
+     *
+     * @author Kimi Liu
      */
     static class ProblemDetectingValueSource implements ValueSource {
 
@@ -974,8 +1011,8 @@ public class CiModelInterpolator implements CiInterpolator {
          * @param newPrefix    the replacement expression prefix
          * @param problems     the collector used to report warnings
          */
-        ProblemDetectingValueSource(
-                ValueSource valueSource, String bannedPrefix, String newPrefix, ModelProblemCollector problems) {
+        ProblemDetectingValueSource(ValueSource valueSource, String bannedPrefix, String newPrefix,
+                ModelProblemCollector problems) {
             this.valueSource = valueSource;
             this.bannedPrefix = bannedPrefix;
             this.newPrefix = newPrefix;
@@ -1018,10 +1055,13 @@ public class CiModelInterpolator implements CiInterpolator {
         public void clearFeedback() {
             valueSource.clearFeedback();
         }
+
     }
 
     /**
      * Post processor that translates path-like values to the project base directory.
+     *
+     * @author Kimi Liu
      */
     static class PathTranslatingPostProcessor implements InterpolationPostProcessor {
 
@@ -1053,11 +1093,8 @@ public class CiModelInterpolator implements CiInterpolator {
          * @param projectDir         the base project directory
          * @param pathTranslator     the Maven path translator
          */
-        PathTranslatingPostProcessor(
-                List<String> expressionPrefixes,
-                Collection<String> unprefixedPathKeys,
-                File projectDir,
-                PathTranslator pathTranslator) {
+        PathTranslatingPostProcessor(List<String> expressionPrefixes, Collection<String> unprefixedPathKeys,
+                File projectDir, PathTranslator pathTranslator) {
             this.expressionPrefixes = expressionPrefixes;
             this.unprefixedPathKeys = unprefixedPathKeys;
             this.projectDir = projectDir;
@@ -1082,10 +1119,13 @@ public class CiModelInterpolator implements CiInterpolator {
 
             return null;
         }
+
     }
 
     /**
      * Post processor that normalizes URL-like model values.
+     *
+     * @author Kimi Liu
      */
     static class UrlNormalizingPostProcessor implements InterpolationPostProcessor {
 
@@ -1124,6 +1164,7 @@ public class CiModelInterpolator implements CiInterpolator {
 
             return null;
         }
+
     }
 
 }

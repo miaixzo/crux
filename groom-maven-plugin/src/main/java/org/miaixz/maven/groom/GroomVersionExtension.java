@@ -29,6 +29,8 @@ import org.apache.maven.plugin.MojoExecutionException;
 
 /**
  * Maven core extension that injects repository and loaded Groom extension versions before project models are built.
+ *
+ * @author Kimi Liu
  */
 @Named
 @Singleton
